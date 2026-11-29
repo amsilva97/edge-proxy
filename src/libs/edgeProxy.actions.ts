@@ -3,12 +3,18 @@ import * as NginxActions from './nginx.actions';
 import path from "path";
 import fs from 'fs/promises';
 import bcrypt from 'bcryptjs';
-import { HttpHost, HttpHostMeta, HttpProxyType, Role, Snippet, SnippetMeta, SslCertKey, SslCertKeyMeta } from "@/types/types";
+import { HttpHost, HttpHostMeta, HttpProxyType, Role, Snippet, SnippetMeta, SslCertKey, SslCertKeyMeta, SyncReport } from "@/types/types";
 import { AppEnv } from "./appEnv";
-import { EdgeBlockData, EdgeDirectiveContext, EdgeDirectives, EdgePrimitive, EdgeSlot } from "./edgeDirective";
+import { EdgeBlockData } from "./edgeDirective";
+import { BuildNginxConfig, BuildOptions, DEFAULT_CERT_EXT, FindUsedDirectiveValues, ParseNginxConfig } from "./nginxConfig";
+import { SyncDataFromNginxAsync } from "./edgeSync";
+import { checkSession } from "./auth.actions";
+
+const DATA_ROOT = 'data';
+const DATA_BACKUP_ROOT = 'data-backups';
 
 namespace DataPaths {
-    const Root = 'data';
+    const Root = DATA_ROOT;
     export const HttpHosts = path.join(Root, 'http-hosts');
     export const Snippets = path.join(Root, 'snippets');
     export const SslCertKeys = path.join(Root, 'ssl');
@@ -76,7 +82,7 @@ export async function DeleteHttpHostAsync(httpHostName: string): Promise<void> {
 export async function EnableHttpHostAsync(httpHostName: string): Promise<HttpHostMeta> {
     const httpHost: HttpHost = await GetHttpHostAsync(httpHostName);
     const nHttpHostPath: string = path.join(NginxPaths.HttpHosts, httpHostName);
-    const nginxConfig = BuildNginxConfig(httpHost);
+    const nginxConfig = BuildNginxConfig(httpHost, await GetBuildOptionsAsync());
     await fs.writeFile(nHttpHostPath, nginxConfig);
     await SaveHttpHostMetaAsync(httpHostName, { isEnabled: true });
     await NginxActions.ReloadNginxAsync().catch(() => {});
@@ -146,7 +152,8 @@ export async function ImportOrphanHttpHost(httpHostFileName: string): Promise<Ht
 
     const nginxFilePath = path.join(NginxPaths.HttpHosts, httpHostFileName);
     const nginxConfig = await fs.readFile(nginxFilePath, 'utf8');
-    const httpHost: HttpHost = ParseNginxConfig(nginxConfig);
+    const { certExts } = await GetBuildOptionsAsync();
+    const httpHost: HttpHost = ParseNginxConfig(nginxConfig, AppEnv.nginxBasePath, { knownSsls: certExts });
 
     // Remove the original file when it has an extension — EnableHttpHostAsync will
     // write the canonical extensionless version, so this prevents leftover .conf files
@@ -180,27 +187,6 @@ async function SaveHttpHostMetaAsync(httpHostName: string, httpHostMeta: Partial
     return newData
 }
 
-function FindUsedDirectiveValues(httpHost: HttpHost, primitiveKey: EdgePrimitive): string[] {
-    const values: Set<string> = new Set()
-    function walk(blocks: EdgeBlockData[]) {
-        for (const block of blocks) {
-            const [name, ...rest] = block;
-            const directive = EdgeDirectives.find(d => d.key === name);
-            if (!directive) continue;
-            const nonCtxParams = directive.params.filter(p => p.primitive !== 'context');
-            const hasContext = directive.params.some(p => p.primitive === 'context');
-            nonCtxParams.forEach((param, i) => {
-                if (param.primitive === primitiveKey && rest[i]) values.add(String(rest[i]));
-            });
-            if (hasContext) {
-                const children = (rest[nonCtxParams.length] ?? []) as EdgeBlockData[];
-                walk(children);
-            }
-        }
-    }
-    walk(httpHost)
-    return [...values]
-}
 //#endregion
 
 //#region HttpHost Quick Host
@@ -382,9 +368,14 @@ export async function DeleteSslCertKeyAsync(sslCertKeyName: string): Promise<voi
     await fs.rm(sslCertKeyPath, { force: true });
 }
 
+async function GetSslCertPathAsync(sslCertKeyName: string): Promise<string> {
+    const certExt = (await TryGetSslCertKeyMetaAsync(sslCertKeyName)).certExt ?? DEFAULT_CERT_EXT;
+    return path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}${certExt}`);
+}
+
 export async function EnableSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
     const sslCertKey: SslCertKey = await GetSslCertKeyAsync(sslCertKeyName);
-    const nSslCerPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.cert`);
+    const nSslCerPath: string = await GetSslCertPathAsync(sslCertKeyName);
     const nSslKeyPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.key`);
     await fs.writeFile(nSslCerPath, sslCertKey.cert);
     await fs.writeFile(nSslKeyPath, sslCertKey.key);
@@ -393,7 +384,7 @@ export async function EnableSslCertKeyAsync(sslCertKeyName: string): Promise<voi
 }
 
 export async function DisabledSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
-    const nSslCerPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.cert`);
+    const nSslCerPath: string = await GetSslCertPathAsync(sslCertKeyName);
     const nSslKeyPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.key`);
     await fs.rm(nSslCerPath, { force: true });
     await fs.rm(nSslKeyPath, { force: true });
@@ -469,7 +460,7 @@ export async function GetSnippetAsync(snippetName: string): Promise<Snippet> {
 export async function SaveSnippetAsync(snippetName: string, snippet: Snippet): Promise<void> {
     const snippetPath: string = path.join(DataPaths.Snippets, `${snippetName}.json`);
     const nSnippetPath: string = path.join(NginxPaths.Snippets, snippetName);
-    const nginxConfig = BuildNginxConfig(snippet);
+    const nginxConfig = BuildNginxConfig(snippet, await GetBuildOptionsAsync());
     await fs.mkdir(path.dirname(snippetPath), { recursive: true });
     await fs.mkdir(path.dirname(nSnippetPath), { recursive: true });
     await fs.writeFile(snippetPath, JSON.stringify(snippet, null, 2));
@@ -636,178 +627,24 @@ async function DetachRoleFromHost(roleName: string, hostName: string) {
 
 //#region Utils
 export async function NginxConfigPreview(blocks: EdgeBlockData[]): Promise<string> {
-    return BuildNginxConfig(blocks)
+    return BuildNginxConfig(blocks, await GetBuildOptionsAsync())
 }
 
-/** Converts edge block data to Nginx configuration */
-function BuildNginxConfig(blocks: EdgeBlockData[]): string {
-    function childContext(name: string): EdgeDirectiveContext {
-        const val = (EdgeDirectiveContext as Record<string, unknown>)[name];
-        if (typeof val === 'number') return val as EdgeDirectiveContext;
-        return EdgeDirectiveContext.any;
-    }
-
-    function _build(block: EdgeBlockData, indent: number, context: EdgeDirectiveContext = EdgeDirectiveContext.any): string {
-        const [name, ...rest] = block;
-        const pad = '    '.repeat(indent);
-        const directive = EdgeDirectives.find(d => d.key === name && (d.context & context) !== 0)
-            ?? EdgeDirectives.find(d => d.key === name);
-        const nonCtxParams = directive?.params.filter(p => p.primitive !== 'context') ?? [];
-        const hasContext = directive?.params.some(p => p.primitive === 'context') ?? false;
-
-        const applySlots = (vals: unknown[]) =>
-            vals.map((v, i) => {
-                if (!v && v !== 0) return '';
-                const slot = nonCtxParams[i];
-                if (slot?.primitive === 'ssl') {
-                    const sub = String(v) + (name === 'ssl_certificate_key' ? '.key' : '.cert');
-                    return path.join(NginxPaths.SslCertKeys, sub);
-                }
-                if (slot?.primitive === 'snippet') {
-                    return path.join(NginxPaths.Snippets, String(v));
-                }
-                if (slot?.primitive === 'role') {
-                    return path.join(NginxPaths.Roles, String(v));
-                }
-                const suffix = slot?.suffix ?? slot?.subSlot?.suffix;
-                return suffix ? `${v}${suffix}` : String(v);
-            }).filter(Boolean);
-
-        if (name === 'custom_directive') {
-            const [customKey, customValue] = rest as unknown as string[];
-            if (!customKey) return '';
-            return customValue ? `${pad}${customKey} ${customValue};` : `${pad}${customKey};`;
-        }
-
-        if (name === 'custom_context') {
-            const slotVals = rest.slice(0, nonCtxParams.length) as unknown as string[];
-            const children = (rest[nonCtxParams.length] ?? []) as EdgeBlockData[];
-            const [contextName, ...extraData] = slotVals;
-            if (!contextName) return '';
-            const inner = children.map(c => _build(c, indent + 1, EdgeDirectiveContext.any)).filter(Boolean).join('\n');
-            const parts = [contextName, ...extraData.filter(Boolean)];
-            return `${pad}${parts.join(' ')} {\n${inner}\n${pad}}`;
-        }
-
-        const nextCtx = childContext(name);
-        if (hasContext) {
-            const slotVals = rest.slice(0, nonCtxParams.length);
-            const children = (rest[nonCtxParams.length] ?? []) as EdgeBlockData[];
-            const inner = children.map(c => _build(c, indent + 1, nextCtx)).filter(Boolean).join('\n');
-            const params = applySlots(slotVals);
-            const header = params.length ? `${name} ${params.join(' ')}` : name;
-            return `${pad}${header} {\n${inner}\n${pad}}`;
-        }
-
-        const values = applySlots(rest);
-        if (values.length === 0) return '';
-        return `${pad}${name} ${values.join(' ')};`;
-    }
-
-    return blocks.map(b => _build(b, 0)).filter(Boolean).join('\n') + '\n';
+/** Build options with the certificate extension of every ssl the app knows */
+async function GetBuildOptionsAsync(): Promise<BuildOptions & { certExts: Record<string, string> }> {
+    const metas = await GetSslCertKeyMetaListAsync();
+    const certExts = Object.fromEntries(metas.map(m => [m.label, m.certExt ?? DEFAULT_CERT_EXT]));
+    return { nginxRoot: AppEnv.nginxBasePath, certExts };
 }
 
-/** Parses Nginx configuration into edge block data */
-function ParseNginxConfig(nginxConfig: string): EdgeBlockData[] {
-    type Token = { type: 'word' | '{' | '}' | ';'; value: string };
-
-    function tokenize(input: string): Token[] {
-        const tokens: Token[] = [];
-        let i = 0;
-        while (i < input.length) {
-            if (/\s/.test(input[i])) { i++; continue; }
-            if (input[i] === '#') { while (i < input.length && input[i] !== '\n') i++; continue; }
-            if (input[i] === '"' || input[i] === "'") {
-                const quote = input[i++];
-                let val = '';
-                while (i < input.length && input[i] !== quote) {
-                    if (input[i] === '\\') i++; // escaped quote inside string
-                    val += input[i++];
-                }
-                i++; // closing quote
-                tokens.push({ type: 'word', value: val });
-                continue;
-            }
-            if (input[i] === '{') { tokens.push({ type: '{', value: '{' }); i++; continue; }
-            if (input[i] === '}') { tokens.push({ type: '}', value: '}' }); i++; continue; }
-            if (input[i] === ';') { tokens.push({ type: ';', value: ';' }); i++; continue; }
-            // anything else is part of a word — stop at whitespace or special chars
-            let word = '';
-            while (i < input.length && !/[\s{};#"']/.test(input[i])) word += input[i++];
-            if (word) tokens.push({ type: 'word', value: word });
-        }
-        return tokens;
-    }
-
-    // BuildNginxConfig transforms certain slot values into full paths, have to undo that here
-    function reverseSlot(value: string, slot: EdgeSlot | undefined): unknown {
-        if (!slot) return value; // extra values (e.g. server_name with multiple names) just pass through
-        // ssl slots get written as full paths with .cert/.key — strip both
-        if (slot.primitive === 'ssl') return path.relative(NginxPaths.SslCertKeys, value).replace(/\.(cert|key)$/, '');
-        if (slot.primitive === 'snippet') return path.relative(NginxPaths.Snippets, value);
-        if (slot.primitive === 'role') return path.relative(NginxPaths.Roles, value);
-        // some slots have a suffix baked in (e.g. "ms", "s") — strip it so the value round-trips cleanly
-        const suffix = slot.suffix ?? slot.subSlot?.suffix;
-        if (suffix && value.endsWith(suffix)) return value.slice(0, -suffix.length);
-        // tried leaving numbers as strings but the block data comparison broke
-        if (slot.primitive === 'number') { const n = Number(value); return isNaN(n) ? value : n; }
-        return value;
-    }
-
-    const tokens = tokenize(nginxConfig);
-    let pos = 0;
-
-    function peek(): Token | undefined { return tokens[pos]; }
-    function consume(): Token { return tokens[pos++]; }
-
-    function parseBlocks(): EdgeBlockData[] {
-        const blocks: EdgeBlockData[] = [];
-        // stop at } so the caller can consume it — don't consume it here or nesting breaks
-        while (pos < tokens.length && peek()?.type !== '}') {
-            const block = parseStatement();
-            if (block) blocks.push(block);
-        }
-        return blocks;
-    }
-
-    function parseStatement(): EdgeBlockData | null {
-        const keyToken = consume();
-        if (!keyToken || keyToken.type !== 'word') return null; // garbage token, skip
-        const key = keyToken.value;
-
-        // collect all value tokens before we hit a { or ;
-        const vals: string[] = [];
-        while (pos < tokens.length && peek()!.type === 'word') vals.push(consume().value);
-
-        const next = peek();
-
-        if (next?.type === ';') {
-            consume();
-            const directive = EdgeDirectives.find(d => d.key === key);
-            // unrecognized directive — wrap it so BuildNginxConfig can reproduce it
-            if (!directive) return ['custom_directive', key as any, vals[0] as any];
-            const nonCtxParams = directive.params.filter(p => p.primitive !== 'context');
-            const reversed = vals.map((v, i) => reverseSlot(v, nonCtxParams[i]));
-            return [key, ...reversed] as unknown as EdgeBlockData;
-        }
-
-        if (next?.type === '{') {
-            consume();
-            const children = parseBlocks();
-            if (peek()?.type === '}') consume(); // eat the closing brace
-            const directive = EdgeDirectives.find(d => d.key === key);
-            // unknown block context (geo, map, etc.) — custom_context takes [name, extraData?, children]
-            if (!directive) return ['custom_context', key as any, vals[0] as any, children as any];
-            const nonCtxParams = directive.params.filter(p => p.primitive !== 'context');
-            const reversed = vals.map((v, i) => reverseSlot(v, nonCtxParams[i]));
-            // children always go at the end, after the slot values — matches how BuildNginxConfig reads them
-            return [key, ...reversed, children] as unknown as EdgeBlockData;
-        }
-
-        return null;
-    }
-
-    return parseBlocks();
+/** Rebuilds the data folder from the nginx folder. Reads nginx only; backs up data first. */
+export async function SyncFromNginxAsync(): Promise<SyncReport> {
+    if (!(await checkSession())) throw new Error('Not signed in');
+    return SyncDataFromNginxAsync({
+        nginxRoot: AppEnv.nginxBasePath,
+        dataRoot: DATA_ROOT,
+        backupRoot: DATA_BACKUP_ROOT,
+    });
 }
 
 //#endregion

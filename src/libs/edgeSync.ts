@@ -1,0 +1,391 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { HttpHostMeta, HttpProxyType, Role, SnippetMeta, SslCertKeyMeta, SyncReport, SyncSection } from '@/types/types';
+import { EdgeBlockData, EdgePrimitive } from './edgeDirective';
+import { CERT_EXTS, DEFAULT_CERT_EXT, FindUsedDirectiveValues, GetNginxDirs, KEY_EXT, NginxDirs, ParseNginxConfig } from './nginxConfig';
+
+/**
+ * Rebuilds the app's data folder from what is actually in the nginx folder.
+ * nginx is the source of truth: this only reads from nginx and only writes to the data folder.
+ */
+export interface SyncOptions {
+    nginxRoot: string;
+    dataRoot: string;
+    backupRoot: string;
+    now?: Date;
+    keepBackups?: number;
+}
+
+const DEFAULT_KEEP_BACKUPS = 20;
+const PRIVATE_FILE_MODE = 0o600;
+const PRIVATE_DIR_MODE = 0o700;
+/** Editor and package-manager leftovers such as default.bak, home.bak-2026-11-02, site~ */
+const BACKUP_FILE = /(\.(bak|orig|old|save|swp|tmp|dpkg-[a-z]+|ucf-[a-z]+)([-.].*)?|~)$/i;
+/** "foo.disabled" in sites-available is the disabled site "foo". Other names (foo.conf) are kept as is so Enable writes the same file. */
+const DISABLED_SUFFIX = /\.disabled$/;
+
+interface HostSource { name: string; blocks: EdgeBlockData[]; isEnabled: boolean }
+interface SslSource { name: string; certExt: string; cert: string; key: string }
+interface FileSource { name: string; content: string }
+interface Usage { ssl: Map<string, string[]>; snippet: Map<string, string[]>; role: Map<string, string[]> }
+
+//#region fs helpers
+async function readDirSafe(dir: string): Promise<string[]> {
+    try {
+        return (await fs.readdir(dir)).sort();
+    } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+        throw err;
+    }
+}
+
+/** Reads a JSON file. Missing → null. Unreadable or invalid → null plus a warning (the file is left alone). */
+async function readJsonSafe<T>(file: string, warnings: string[]): Promise<T | null> {
+    try {
+        return JSON.parse(await fs.readFile(file, 'utf8')) as T;
+    } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+        warnings.push(`${file} could not be read (${errorCode(err)}) and was left as it is`);
+        return null;
+    }
+}
+
+async function isFile(file: string): Promise<boolean> {
+    return fs.stat(file).then(s => s.isFile(), () => false);
+}
+
+/** Writes the file only when its content differs. Returns whether it changed. */
+async function writeIfChanged(file: string, content: string, mode?: number): Promise<boolean> {
+    const old = await fs.readFile(file, 'utf8').catch(() => null);
+    if (old === content) return false;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content, mode ? { mode } : undefined);
+    if (mode) await fs.chmod(file, mode);
+    return true;
+}
+
+function toJson(value: unknown): string {
+    return JSON.stringify(value, null, 2);
+}
+
+function errorCode(err: unknown): string {
+    const e = err as NodeJS.ErrnoException;
+    return e?.code ?? (e instanceof Error ? e.message : String(err));
+}
+
+/** Names of data records with the given extension ("" = every plain file, e.g. roles) */
+async function dataNames(dir: string, ext: string): Promise<Set<string>> {
+    const names = new Set<string>();
+    for (const file of await readDirSafe(dir)) {
+        if (file.startsWith('.') || BACKUP_FILE.test(file) || !file.endsWith(ext)) continue;
+        if (!ext && !(await isFile(path.join(dir, file)))) continue;
+        names.add(ext ? file.slice(0, -ext.length) : file);
+    }
+    return names;
+}
+//#endregion
+
+//#region scan nginx (read only)
+async function scanSsls(dirs: NginxDirs): Promise<Map<string, SslSource>> {
+    const files = new Set(await readDirSafe(dirs.ssl));
+    const ssls = new Map<string, SslSource>();
+    for (const file of files) {
+        if (!file.endsWith(KEY_EXT)) continue;
+        const name = file.slice(0, -KEY_EXT.length);
+        const certExt = CERT_EXTS.find(ext => files.has(name + ext));
+        if (!certExt) continue;
+        const [cert, key] = await Promise.all([
+            fs.readFile(path.join(dirs.ssl, name + certExt), 'utf8'),
+            fs.readFile(path.join(dirs.ssl, file), 'utf8'),
+        ]);
+        ssls.set(name, { name, certExt, cert, key });
+    }
+    return ssls;
+}
+
+async function scanHosts(dirs: NginxDirs, knownSsls: Record<string, string>, warnings: string[]): Promise<Map<string, HostSource>> {
+    const hosts = new Map<string, HostSource>();
+    const claimedFiles = new Set<string>();
+
+    async function addSite(folder: string, file: string, isEnabled: boolean): Promise<void> {
+        if (BACKUP_FILE.test(file)) return;
+        const fullPath = path.join(folder, file);
+        try {
+            const realPath = await fs.realpath(fullPath);
+            if (!isEnabled && claimedFiles.has(realPath)) return; // already counted through its sites-enabled link
+            if (!(await isFile(realPath))) return;
+            const name = isEnabled ? file : file.replace(DISABLED_SUFFIX, '');
+            if (hosts.has(name)) {
+                if (isEnabled) warnings.push(`sites-enabled/${file} has the same name as another enabled site and was skipped`);
+                return;
+            }
+            claimedFiles.add(realPath);
+            const config = await fs.readFile(realPath, 'utf8');
+            hosts.set(name, { name, blocks: ParseNginxConfig(config, dirs.root, { knownSsls }), isEnabled });
+        } catch (err: unknown) {
+            warnings.push(`${path.basename(folder)}/${file} could not be read (${errorCode(err)})`);
+        }
+    }
+
+    for (const file of await readDirSafe(dirs.sitesEnabled)) await addSite(dirs.sitesEnabled, file, true);
+    for (const file of await readDirSafe(dirs.sitesAvailable)) await addSite(dirs.sitesAvailable, file, false);
+    return hosts;
+}
+
+async function scanFiles(dir: string): Promise<Map<string, FileSource>> {
+    const result = new Map<string, FileSource>();
+    for (const file of await readDirSafe(dir)) {
+        const fullPath = path.join(dir, file);
+        if (BACKUP_FILE.test(file) || !(await isFile(fullPath))) continue;
+        result.set(file, { name: file, content: await fs.readFile(fullPath, 'utf8') });
+    }
+    return result;
+}
+
+/** Certificate extension of every ssl the app will know after the sync (nginx pairs + app-disabled ones) */
+async function knownSslExts(sources: Map<string, SslSource>, sslDataDir: string, warnings: string[]): Promise<Record<string, string>> {
+    const exts: Record<string, string> = {};
+    for (const name of await dataNames(sslDataDir, '.json')) {
+        const meta = await readJsonSafe<Partial<SslCertKeyMeta>>(path.join(sslDataDir, `${name}.meta`), warnings);
+        exts[name] = meta?.certExt ?? DEFAULT_CERT_EXT;
+    }
+    for (const s of sources.values()) exts[s.name] = s.certExt;
+    return exts;
+}
+//#endregion
+
+//#region usage
+function collectUsage(hosts: Map<string, EdgeBlockData[]>, known: Record<'ssl' | 'snippet' | 'role', Set<string>>, warnings: string[]): Usage {
+    const usage: Usage = { ssl: new Map(), snippet: new Map(), role: new Map() };
+    for (const [hostName, blocks] of hosts) {
+        for (const kind of ['ssl', 'snippet', 'role'] as const) {
+            const used = FindUsedDirectiveValues(blocks, kind as EdgePrimitive);
+            for (const missing of used.filter(name => !known[kind].has(name))) {
+                warnings.push(`${hostName} uses ${kind} "${missing}", which no longer exists`);
+            }
+            usage[kind].set(hostName, used.filter(name => known[kind].has(name)));
+        }
+    }
+    return usage;
+}
+
+function attachedTo(usage: Map<string, string[]>, name: string): string[] {
+    return [...usage].filter(([, names]) => names.includes(name)).map(([host]) => host).sort();
+}
+
+function newSection(): SyncSection {
+    return { added: [], changed: [], removed: [], total: 0 };
+}
+//#endregion
+
+//#region write data
+type HostPlan = { blocks: EdgeBlockData[]; isEnabled: boolean; isNew: boolean; writeJson: boolean };
+
+/** Decides what each host record should hold. Disabled hosts the app already has keep the app's copy. */
+async function planHosts(dataDir: string, sources: Map<string, HostSource>, warnings: string[]): Promise<Map<string, HostPlan>> {
+    const jsonNames = await dataNames(dataDir, '.json');
+    const plans = new Map<string, HostPlan>();
+    for (const source of sources.values()) {
+        const hasData = jsonNames.has(source.name);
+        if (source.isEnabled || !hasData) {
+            plans.set(source.name, { blocks: source.blocks, isEnabled: source.isEnabled, isNew: !hasData, writeJson: true });
+            continue;
+        }
+        // disabled in nginx but the app has a record: the app's copy may hold edits made after it was disabled
+        const stored = await readJsonSafe<EdgeBlockData[]>(path.join(dataDir, `${source.name}.json`), warnings);
+        if (!stored) continue;
+        if (toJson(stored) !== toJson(source.blocks)) {
+            warnings.push(`${source.name}: kept the app's copy; the disabled file in sites-available differs`);
+        }
+        plans.set(source.name, { blocks: stored, isEnabled: false, isNew: false, writeJson: false });
+    }
+    for (const name of jsonNames) {
+        if (plans.has(name) || sources.has(name)) continue;
+        // created in the app and disabled there: the data file is the only copy, so keep it untouched
+        const stored = await readJsonSafe<EdgeBlockData[]>(path.join(dataDir, `${name}.json`), warnings);
+        if (stored) plans.set(name, { blocks: stored, isEnabled: false, isNew: false, writeJson: false });
+    }
+    return plans;
+}
+
+async function syncHosts(dataDir: string, plans: Map<string, HostPlan>, usage: Usage, report: SyncSection, warnings: string[]): Promise<void> {
+    const jsonNames = await dataNames(dataDir, '.json');
+    for (const [name, h] of plans) {
+        const old = await readJsonSafe<Partial<HttpHostMeta>>(path.join(dataDir, `${name}.meta`), warnings) ?? {};
+        const meta = {
+            ...old,
+            label: name,
+            isEnabled: h.isEnabled,
+            type: old.type ?? HttpProxyType.Advanced,
+            usedSsls: usage.ssl.get(name) ?? [],
+            usedSnippets: usage.snippet.get(name) ?? [],
+            usedRoles: usage.role.get(name) ?? [],
+        };
+        const jsonChanged = h.writeJson && await writeIfChanged(path.join(dataDir, `${name}.json`), toJson(h.blocks));
+        const metaChanged = await writeIfChanged(path.join(dataDir, `${name}.meta`), toJson(meta));
+        if (h.isNew) report.added.push(name);
+        else if (jsonChanged || metaChanged) report.changed.push(name);
+    }
+    for (const name of await dataNames(dataDir, '.meta')) {
+        if (plans.has(name) || jsonNames.has(name)) continue;
+        await fs.rm(path.join(dataDir, `${name}.meta`), { force: true });
+        report.removed.push(name);
+    }
+    report.total = plans.size;
+}
+
+async function syncSsls(dataDir: string, sources: Map<string, SslSource>, usage: Usage, report: SyncSection, warnings: string[]): Promise<void> {
+    const jsonNames = await dataNames(dataDir, '.json');
+    for (const s of sources.values()) {
+        const old = await readJsonSafe<Partial<SslCertKeyMeta>>(path.join(dataDir, `${s.name}.meta`), warnings) ?? {};
+        const meta = { ...old, label: s.name, isEnabled: true, certExt: s.certExt, attachedTo: attachedTo(usage.ssl, s.name) };
+        const content = toJson({ label: s.name, cert: s.cert, key: s.key });
+        const jsonChanged = await writeIfChanged(path.join(dataDir, `${s.name}.json`), content, PRIVATE_FILE_MODE);
+        const metaChanged = await writeIfChanged(path.join(dataDir, `${s.name}.meta`), toJson(meta));
+        if (!jsonNames.has(s.name)) report.added.push(s.name);
+        else if (jsonChanged || metaChanged) report.changed.push(s.name);
+    }
+    for (const name of jsonNames) {
+        if (sources.has(name)) continue;
+        // disabled in the app: keep the stored cert/key, just correct the flags
+        const old = await readJsonSafe<Partial<SslCertKeyMeta>>(path.join(dataDir, `${name}.meta`), warnings) ?? {};
+        const meta = { ...old, label: name, isEnabled: false, attachedTo: attachedTo(usage.ssl, name) };
+        if (await writeIfChanged(path.join(dataDir, `${name}.meta`), toJson(meta))) report.changed.push(name);
+    }
+    for (const name of await dataNames(dataDir, '.meta')) {
+        if (sources.has(name) || jsonNames.has(name)) continue;
+        await fs.rm(path.join(dataDir, `${name}.meta`), { force: true });
+        report.removed.push(name);
+    }
+    report.total = new Set([...sources.keys(), ...jsonNames]).size;
+}
+
+async function syncSnippets(dataDir: string, sources: Map<string, FileSource>, usage: Usage, nginxRoot: string,
+    knownSsls: Record<string, string>, report: SyncSection, warnings: string[]): Promise<void> {
+    const jsonNames = await dataNames(dataDir, '.json');
+    const metaNames = await dataNames(dataDir, '.meta');
+    for (const s of sources.values()) {
+        const old = await readJsonSafe<Partial<SnippetMeta>>(path.join(dataDir, `${s.name}.meta`), warnings) ?? {};
+        const meta = { ...old, label: s.name, attachedTo: attachedTo(usage.snippet, s.name) };
+        const jsonChanged = await writeIfChanged(path.join(dataDir, `${s.name}.json`), toJson(ParseNginxConfig(s.content, nginxRoot, { knownSsls })));
+        const metaChanged = await writeIfChanged(path.join(dataDir, `${s.name}.meta`), toJson(meta));
+        if (!jsonNames.has(s.name)) report.added.push(s.name);
+        else if (jsonChanged || metaChanged) report.changed.push(s.name);
+    }
+    // the app always writes snippets to nginx, so a snippet missing there is stale
+    for (const name of new Set([...jsonNames, ...metaNames])) {
+        if (sources.has(name)) continue;
+        await fs.rm(path.join(dataDir, `${name}.json`), { force: true });
+        await fs.rm(path.join(dataDir, `${name}.meta`), { force: true });
+        report.removed.push(name);
+    }
+    report.total = sources.size;
+}
+
+function parseHtpasswd(content: string): { user: string; hash: string | null }[] {
+    return content.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => {
+        const i = l.indexOf(':');
+        return i < 0 ? { user: l, hash: null } : { user: l.slice(0, i), hash: l.slice(i + 1) };
+    });
+}
+
+/**
+ * Roles from htpasswd files. A file "admins" listing alice and bob becomes role admins (pass = its own line)
+ * inherited by roles alice and bob, which are created with their hashes so rewriting the file keeps every user.
+ */
+function planNewRoles(sources: Map<string, FileSource>, existing: Set<string>): Map<string, Role> {
+    const roles = new Map<string, Role>();
+    const ensure = (name: string, pass: string | null) => {
+        if (existing.has(name)) return;
+        const role = roles.get(name);
+        if (!role) roles.set(name, { name, pass, inheritedBy: [], attachedTo: [] });
+        else if (!role.pass && pass) roles.set(name, { ...role, pass });
+    };
+    for (const source of sources.values()) {
+        const users = parseHtpasswd(source.content);
+        ensure(source.name, users.find(u => u.user === source.name)?.hash ?? null);
+        const members = users.filter(u => u.user !== source.name);
+        for (const member of members) ensure(member.user, member.hash);
+        const role = roles.get(source.name);
+        if (role) roles.set(source.name, { ...role, inheritedBy: members.map(m => m.user) });
+    }
+    return roles;
+}
+
+async function syncRoles(dataDir: string, sources: Map<string, FileSource>, usage: Usage, report: SyncSection, warnings: string[]): Promise<void> {
+    const dataRoles = await dataNames(dataDir, '');
+    const newRoles = planNewRoles(sources, dataRoles);
+    for (const name of new Set([...dataRoles, ...newRoles.keys()])) {
+        // passwords only live in the data file, so existing roles are never rebuilt from htpasswd
+        const old = dataRoles.has(name) ? await readJsonSafe<Role>(path.join(dataDir, name), warnings) : null;
+        if (dataRoles.has(name) && !old) continue;
+        const base = old ?? newRoles.get(name)!;
+        const changed = await writeIfChanged(path.join(dataDir, name), toJson({ ...base, attachedTo: attachedTo(usage.role, name) }));
+        if (!old) report.added.push(name);
+        else if (changed) report.changed.push(name);
+    }
+    report.total = new Set([...dataRoles, ...newRoles.keys()]).size;
+}
+//#endregion
+
+//#region backup
+function backupStamp(now: Date): string {
+    return now.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
+}
+
+/** Copies the data folder (which holds ssl keys and password hashes) into a private backup folder */
+async function backupData(options: SyncOptions): Promise<string | null> {
+    const hasData = await fs.stat(options.dataRoot).then(s => s.isDirectory(), () => false);
+    if (!hasData) return null;
+    await fs.mkdir(options.backupRoot, { recursive: true, mode: PRIVATE_DIR_MODE });
+    await fs.chmod(options.backupRoot, PRIVATE_DIR_MODE);
+    const base = path.join(options.backupRoot, `sync-${backupStamp(options.now ?? new Date())}`);
+    let dest = base;
+    for (let i = 1; await fs.access(dest).then(() => true, () => false); i++) dest = `${base}-${i}`;
+    await fs.cp(options.dataRoot, dest, { recursive: true });
+    await fs.chmod(dest, PRIVATE_DIR_MODE);
+
+    const keep = options.keepBackups ?? DEFAULT_KEEP_BACKUPS;
+    const backups = (await readDirSafe(options.backupRoot)).filter(f => f.startsWith('sync-'));
+    for (const old of backups.slice(0, Math.max(0, backups.length - keep))) {
+        await fs.rm(path.join(options.backupRoot, old), { recursive: true, force: true });
+    }
+    return dest;
+}
+//#endregion
+
+export async function SyncDataFromNginxAsync(options: SyncOptions): Promise<SyncReport> {
+    const dirs = GetNginxDirs(options.nginxRoot);
+    const data = {
+        hosts: path.join(options.dataRoot, 'http-hosts'),
+        ssl: path.join(options.dataRoot, 'ssl'),
+        snippets: path.join(options.dataRoot, 'snippets'),
+        roles: path.join(options.dataRoot, 'roles'),
+    };
+    const warnings: string[] = [];
+    const report: SyncReport = {
+        hosts: newSection(), ssls: newSection(), snippets: newSection(), roles: newSection(), warnings, backupPath: null,
+    };
+
+    // read and plan everything first, so a problem reading nginx stops the sync before anything is written
+    const sslSources = await scanSsls(dirs);
+    const knownSsls = await knownSslExts(sslSources, data.ssl, warnings);
+    const hostSources = await scanHosts(dirs, knownSsls, warnings);
+    const snippetSources = await scanFiles(dirs.snippets);
+    const roleSources = await scanFiles(dirs.roles);
+    const hostPlans = await planHosts(data.hosts, hostSources, warnings);
+    const roleNames = new Set([...await dataNames(data.roles, ''), ...planNewRoles(roleSources, new Set()).keys()]);
+    const known = { ssl: new Set(Object.keys(knownSsls)), snippet: new Set(snippetSources.keys()), role: roleNames };
+    const usage = collectUsage(new Map([...hostPlans].map(([name, h]) => [name, h.blocks])), known, warnings);
+    if (hostPlans.size === 0) warnings.push('No sites were found in sites-enabled or sites-available');
+
+    report.backupPath = await backupData(options);
+    await syncHosts(data.hosts, hostPlans, usage, report.hosts, warnings);
+    await syncSsls(data.ssl, sslSources, usage, report.ssls, warnings);
+    await syncSnippets(data.snippets, snippetSources, usage, options.nginxRoot, knownSsls, report.snippets, warnings);
+    await syncRoles(data.roles, roleSources, usage, report.roles, warnings);
+    for (const section of [report.hosts, report.ssls, report.snippets, report.roles]) {
+        section.added.sort(); section.changed.sort(); section.removed.sort();
+    }
+    return report;
+}

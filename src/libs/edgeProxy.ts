@@ -1,7 +1,7 @@
 'use client';
 import * as EdgeProxyActions from './edgeProxy.actions';
 import path from "path";
-import { HttpHost, HttpHostMeta, Role, Snippet, SnippetMeta, SslCertKey, SslCertKeyMeta } from "@/types/types";
+import { HttpHost, HttpHostMeta, Role, Snippet, SnippetMeta, SslCertKey, SslCertKeyMeta, SyncReport } from "@/types/types";
 import { AppEnv } from "./appEnv";
 import { EdgeBlockData } from "./edgeDirective";
 import { NotificationManager, ToastNotificationStatus } from '@/components/notifier';
@@ -165,5 +165,10 @@ export namespace EdgeProxy {
 
     export async function NginxConfigPreview(blocks: EdgeBlockData[]): Promise<string> {
         return await EdgeProxyActions.NginxConfigPreview(blocks);
+    }
+
+    /** Rebuilds the app's data from the nginx folder (nginx itself is not changed) */
+    export async function SyncFromNginxAsync(): Promise<SyncReport> {
+        return await EdgeProxyActions.SyncFromNginxAsync();
     }
 }

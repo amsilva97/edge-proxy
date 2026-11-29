@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Network, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
 import { logout } from "@/libs/auth.actions";
+import SyncNavItem from "@/components/syncNavItem";
 
 interface NavLink {
     label: string;
@@ -21,7 +22,11 @@ interface NavDivider {
     divider: true;
 }
 
-const nav: (NavLink | NavGroup | NavDivider)[] = [
+interface NavSync {
+    sync: true;
+}
+
+const nav: (NavLink | NavGroup | NavDivider | NavSync)[] = [
     {
         group: 'Http',
         links: [
@@ -39,6 +44,7 @@ const nav: (NavLink | NavGroup | NavDivider)[] = [
     { divider: true },
     // { label: "Nginx", href: "/nginx", icon: Server },
     { label: "Import", href: "/import", icon: Download },
+    { sync: true },
     { label: "App Config", href: "/app-config", icon: Settings },
 ];
 
@@ -112,6 +118,9 @@ export default function NavSidebar() {
                                 </ul>
                             </li>
                         );
+                    }
+                    if ('sync' in item) {
+                        return <SyncNavItem key="sync" collapsed={collapsed} />;
                     }
                     if ('divider' in item) {
                         return <li key={`divider-${i}`} className="mx-3 my-2 border-t border-zinc-200" />;
