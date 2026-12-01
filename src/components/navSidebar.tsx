@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Network, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
+import { FileCode, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
 import { logout } from "@/libs/auth.actions";
 import SyncNavItem from "@/components/syncNavItem";
 
@@ -30,11 +30,11 @@ const nav: (NavLink | NavGroup | NavDivider | NavSync)[] = [
     {
         group: 'Http',
         links: [
-            { label: "Hosts", href: "/http-hosts", icon: Network },
             { label: "Proxies", href: "/http-proxies", icon: ArrowRightLeft },
             { label: "Load Balancers", href: "/http-loadbalancer", icon: Layers },
             { label: "Redirects", href: "/http-redirects", icon: CornerDownRight },
             { label: "Static", href: "/http-static", icon: FolderOpen },
+            { label: "Advanced", href: "/http-hosts", icon: FileCode },
         ],
     },
     { divider: true },
