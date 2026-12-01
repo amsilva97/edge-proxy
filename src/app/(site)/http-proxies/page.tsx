@@ -6,7 +6,10 @@ import {
     listHttpProxies, proxyExists, saveHttpProxy,
     deleteHttpProxy, enableHttpProxy, disableHttpProxy, listSslCerts, listRoles,
 } from './scripts';
-import { applyAuthHeaders, isSendingAuthHeader } from '../_shared/authHeader';
+import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import HttpsRedirectField from '@/components/httpsRedirectField';
+import WebsocketField from '@/components/websocketField';
+import AdvancedToggle from '@/components/advancedToggle';
 import SendAuthHeaderField from '@/components/sendAuthHeaderField';
 import Toggle from '@/components/ui/toggle';
 import Toolbar from '@/components/toolbar';
@@ -34,7 +37,8 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
     const [destination, setDestination] = useState('');
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
-    const [sendAuthHeader, setSendAuthHeader] = useState(false);
+    const [flags, setFlags] = useState<QuickOptionFlags>(DEFAULT_QUICK_FLAGS);
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
@@ -50,8 +54,11 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
             setDestination(editMeta.quickSetup?.destination ?? '');
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
-            setSendAuthHeader(false);
-            isSendingAuthHeader(editMeta.label).then(setSendAuthHeader).catch(() => setSendAuthHeader(false));
+            setFlags(DEFAULT_QUICK_FLAGS);
+            setShowAdvanced(false);
+            readQuickOptions(editMeta.label)
+                .then(read => { setFlags(read); setShowAdvanced(read.websocket); })
+                .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -59,7 +66,8 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
             setDestination('');
             setSsl('');
             setAccessRole('');
-            setSendAuthHeader(false);
+            setFlags(DEFAULT_QUICK_FLAGS);
+            setShowAdvanced(false);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -74,8 +82,9 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
             return;
         }
         const role = accessRole.trim() || null;
-        const saved = await saveHttpProxy(slug, source.trim(), destination.trim(), ssl.trim() || null, role);
-        const meta = await applyAuthHeaders(slug, saved, role, sendAuthHeader);
+        const sslName = ssl.trim() || null;
+        const saved = await saveHttpProxy(slug, source.trim(), destination.trim(), sslName, role);
+        const meta = await applyQuickOptions(slug, saved, { ...flags, ssl: sslName, accessRole: role });
         onSaved(meta);
         setBusy(false);
     }
@@ -140,6 +149,7 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
                         ))}
                     </select>
                 </label>
+                {ssl && <HttpsRedirectField checked={flags.httpsRedirect} onChange={v => setFlags(f => ({ ...f, httpsRedirect: v }))} />}
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
                         Access Role{' '}
@@ -152,9 +162,15 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
                         ))}
                     </select>
                 </label>
-                {accessRole && <SendAuthHeaderField checked={sendAuthHeader} onChange={setSendAuthHeader} />}
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {accessRole && <SendAuthHeaderField checked={flags.sendAuthHeader} onChange={v => setFlags(f => ({ ...f, sendAuthHeader: v }))} />}
+                {showAdvanced && (
+                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
+                        <WebsocketField checked={flags.websocket} onChange={v => setFlags(f => ({ ...f, websocket: v }))} />
+                    </div>
+                )}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>

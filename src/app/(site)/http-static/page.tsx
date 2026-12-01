@@ -7,6 +7,8 @@ import {
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
     listSslCerts, listRoles,
 } from './scripts';
+import { applyQuickOptions, readQuickOptions } from '../_shared/quickOptions';
+import HttpsRedirectField from '@/components/httpsRedirectField';
 import Toggle from '@/components/ui/toggle';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
@@ -34,6 +36,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
     const [isSpa, setIsSpa] = useState(false);
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
+    const [httpsRedirect, setHttpsRedirect] = useState(true);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
@@ -50,6 +53,8 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setIsSpa(editMeta.quickSetup?.isSpa === 'true');
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
+            setHttpsRedirect(true);
+            readQuickOptions(editMeta.label).then(read => setHttpsRedirect(read.httpsRedirect)).catch(() => setHttpsRedirect(true));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -58,6 +63,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setIsSpa(false);
             setSsl('');
             setAccessRole('');
+            setHttpsRedirect(true);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -71,7 +77,10 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setBusy(false);
             return;
         }
-        const meta = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, ssl.trim() || null, accessRole.trim() || null);
+        const sslName = ssl.trim() || null;
+        const role = accessRole.trim() || null;
+        const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
+        const meta = await applyQuickOptions(slug, saved, { ssl: sslName, httpsRedirect, websocket: false, accessRole: role, sendAuthHeader: true });
         onSaved(meta);
         setBusy(false);
     }
@@ -139,6 +148,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                         ))}
                     </select>
                 </label>
+                {ssl && <HttpsRedirectField checked={httpsRedirect} onChange={setHttpsRedirect} />}
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
                         Access Role{' '}
