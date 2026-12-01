@@ -33,3 +33,8 @@ export async function enableHttpRedirect(name: string): Promise<HttpHostMeta | n
 export async function disableHttpRedirect(name: string): Promise<HttpHostMeta> {
     return EdgeProxy.DisabledHttpHostAsync(name);
 }
+
+export async function listSslCerts(): Promise<string[]> {
+    const certs = await EdgeProxy.GetSslCertKeyListAsync();
+    return certs.filter(c => c.isEnabled).map(c => c.label);
+}
