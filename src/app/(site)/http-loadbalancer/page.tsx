@@ -7,6 +7,8 @@ import {
     deleteLoadbalancer, enableLoadbalancer, disableLoadbalancer,
     listSslCerts, listRoles,
 } from './scripts';
+import { applyAuthHeaders, isSendingAuthHeader } from '../_shared/authHeader';
+import SendAuthHeaderField from '@/components/sendAuthHeaderField';
 import Toggle from '@/components/ui/toggle';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
@@ -34,6 +36,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
     const [serverInput, setServerInput] = useState('');
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
+    const [sendAuthHeader, setSendAuthHeader] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
@@ -51,6 +54,8 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setServers(editMeta.quickSetup?.servers ? editMeta.quickSetup.servers.split(',').filter(Boolean) : []);
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
+            setSendAuthHeader(false);
+            isSendingAuthHeader(editMeta.label).then(setSendAuthHeader).catch(() => setSendAuthHeader(false));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -58,6 +63,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setServers([]);
             setSsl('');
             setAccessRole('');
+            setSendAuthHeader(false);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -83,7 +89,9 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setBusy(false);
             return;
         }
-        const meta = await saveLoadbalancer(slug, source.trim(), servers, ssl.trim() || null, accessRole.trim() || null);
+        const role = accessRole.trim() || null;
+        const saved = await saveLoadbalancer(slug, source.trim(), servers, ssl.trim() || null, role);
+        const meta = await applyAuthHeaders(slug, saved, role, sendAuthHeader);
         onSaved(meta);
         setBusy(false);
     }
@@ -165,6 +173,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
                         {roleOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                     </select>
                 </label>
+                {accessRole && <SendAuthHeaderField checked={sendAuthHeader} onChange={setSendAuthHeader} />}
                 <div className="flex justify-end gap-2 pt-1">
                     <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
