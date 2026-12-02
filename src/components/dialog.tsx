@@ -26,10 +26,10 @@ export default function Dialog({ open, title, onCancel, children }: DialogProps)
                 onClick={onCancel}
             />
 
-            {/* panel */}
-            <div className="relative z-10 w-full max-w-md rounded-xl bg-white shadow-lg border border-zinc-200">
+            {/* panel: at most 80% of the screen height; the body scrolls, the title bar stays */}
+            <div className="relative z-10 w-full max-w-md max-h-[80dvh] flex flex-col rounded-xl bg-white shadow-lg border border-zinc-200">
                 {(title || onCancel) && (
-                    <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-100">
+                    <div className="flex shrink-0 items-center justify-between px-5 py-4 border-b border-zinc-100">
                         {title && <span className="text-sm font-semibold text-zinc-900">{title}</span>}
                         {onCancel && (
                             <button
@@ -42,7 +42,7 @@ export default function Dialog({ open, title, onCancel, children }: DialogProps)
                         )}
                     </div>
                 )}
-                <div className="px-5 py-4">
+                <div className="min-h-0 overflow-y-auto px-5 py-4">
                     {children}
                 </div>
             </div>
