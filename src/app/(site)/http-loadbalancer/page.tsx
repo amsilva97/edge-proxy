@@ -7,10 +7,11 @@ import {
     deleteLoadbalancer, enableLoadbalancer, disableLoadbalancer,
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, parseTls, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, parseTls, parseTimeout, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 import WebsocketField from '@/components/websocketField';
 import TlsField from '@/components/tlsField';
+import ReadTimeoutField from '@/components/readTimeoutField';
 import DefaultServerField from '@/components/defaultServerField';
 
 import LargeHeadersField from '@/components/largeHeadersField';
@@ -29,7 +30,7 @@ import { Pencil, Trash2, X } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
 
 function hasAdvanced(flags: QuickOptionFlags): boolean {
-    return flags.defaultServer || flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
+    return !!flags.readTimeout || flags.defaultServer || flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
 }
 
 const selectCls = 'h-9 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50 disabled:cursor-not-allowed';
@@ -123,7 +124,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
         setBusy(false);
     }
 
-    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const tlsError = (!!ssl && !!parseTls(flags.tls).error) || !!parseTimeout(flags.readTimeout).error;
     const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && servers.length > 0;
 
     return (
@@ -207,6 +208,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
                     <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
                         <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlags(f => ({ ...f, defaultServer: v })); setSaveError(''); }} />
                         <WebsocketField checked={flags.websocket} onChange={v => setFlags(f => ({ ...f, websocket: v }))} />
+                        <ReadTimeoutField value={flags.readTimeout} onChange={v => setFlags(f => ({ ...f, readTimeout: v }))} />
                         <LargeHeadersField checked={flags.largeHeaders} onChange={v => setFlags(f => ({ ...f, largeHeaders: v }))} />
                         {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
                         <SnippetsField options={snippetOptions} selected={flags.snippets} onChange={v => setFlags(f => ({ ...f, snippets: v }))} />
