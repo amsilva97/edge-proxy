@@ -12,6 +12,9 @@ import { HttpHost, HttpHostMeta } from "@/types/types";
 //   websocket       proxied locations get `proxy_http_version 1.1` + Upgrade/Connection headers.
 //   accessRole set  proxied locations get `X-Remote-User $remote_user`, plus `Authorization ""`
 //                   unless sendAuthHeader (basic-auth password stays away from the app).
+//   tls             with an SSL cert: `ssl_protocols <tls>` unless it is "default" (nginx's own default)
+//   largeHeaders    proxy_buffer_size / proxy_buffers / proxy_busy_buffers_size for big cookies/tokens
+//   snippets        `include <snippet>` in the main server, before its locations
 
 export interface QuickOptions {
     ssl: string | null;
@@ -19,17 +22,45 @@ export interface QuickOptions {
     websocket: boolean;
     accessRole: string | null;
     sendAuthHeader: boolean;
+    tls: string;
+    largeHeaders: boolean;
+    snippets: string[];
 }
 
-export interface QuickOptionFlags {
-    httpsRedirect: boolean;
-    websocket: boolean;
-    sendAuthHeader: boolean;
+export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
+
+export const DEFAULT_TLS = 'default';
+
+export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
+    httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [],
+};
+
+/** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
+export const TLS_VERSIONS = ['SSLv2', 'SSLv3', 'TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3'] as const;
+
+export interface ParsedTls {
+    versions: string[];
+    error: string | null;
 }
 
-export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = { httpsRedirect: true, websocket: false, sendAuthHeader: false };
+/** Splits the TLS field into versions. "default" or blank means no ssl_protocols line. */
+export function parseTls(value: string): ParsedTls {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.toLowerCase() === DEFAULT_TLS) return { versions: [], error: null };
+    const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+    const unknown = tokens.filter(t => !(TLS_VERSIONS as readonly string[]).includes(t));
+    if (unknown.length) return { versions: [], error: `Unknown: ${unknown.join(', ')}. Use ${TLS_VERSIONS.join(', ')} or "default".` };
+    return { versions: TLS_VERSIONS.filter(v => tokens.includes(v)), error: null };
+}
 
 type Node = unknown[];
+
+const LARGE_HEADER_LINES: Node[] = [
+    ["proxy_buffer_size", "128k"],
+    ["proxy_buffers", 4, "256k"],
+    ["proxy_busy_buffers_size", "256k"],
+];
+const LARGE_HEADER_KEYS = LARGE_HEADER_LINES.map(l => l[0]);
 
 const USER_HEADER = 'X-Remote-User';
 const EMPTY_VALUE = '""';
@@ -105,6 +136,40 @@ function dropHttpsRedirectServer(nodes: Node[]): Node[] {
     return nodes.filter(n => !isHttpsRedirectServer(n));
 }
 
+function isSnippetInclude(node: Node): boolean {
+    return node[0] === 'include' && typeof node[1] === 'string' && !node[1].startsWith('/');
+}
+
+function isManagedServerLine(node: Node): boolean {
+    return node[0] === 'ssl_protocols' || LARGE_HEADER_KEYS.includes(node[0] as string) || isSnippetInclude(node);
+}
+
+function serverLines(options: QuickOptions): Node[] {
+    const versions = options.ssl ? parseTls(options.tls).versions : [];
+    return [
+        ...(versions.length ? [["ssl_protocols", ...versions]] : []),
+        ...(options.largeHeaders ? LARGE_HEADER_LINES : []),
+        ...options.snippets.map(name => ["include", name]),
+    ];
+}
+
+// Every server except the HTTP->HTTPS companion gets exactly the managed lines, placed before its
+// first location (earlier copies are replaced, so saving twice is safe).
+function applyServerLines(nodes: Node[], lines: Node[]): Node[] {
+    return nodes.map(node => {
+        if (node[0] !== 'server' || isHttpsRedirectServer(node)) return node;
+        const kept = (childList(node) ?? []).filter(c => !isManagedServerLine(c));
+        const firstLocation = kept.findIndex(c => c[0] === 'location');
+        const at = firstLocation < 0 ? kept.length : firstLocation;
+        return withChildren(node, [...kept.slice(0, at), ...lines, ...kept.slice(at)]);
+    });
+}
+
+function mainServerChildren(host: Node[]): Node[] {
+    const server = host.find(n => n[0] === 'server' && !isHttpsRedirectServer(n));
+    return server ? childList(server) ?? [] : [];
+}
+
 function findAll(nodes: Node[], predicate: (n: Node) => boolean): Node[] {
     return nodes.flatMap(node => [...(predicate(node) ? [node] : []), ...findAll(childList(node) ?? [], predicate)]);
 }
@@ -113,7 +178,8 @@ function findAll(nodes: Node[], predicate: (n: Node) => boolean): Node[] {
 export async function applyQuickOptions(name: string, meta: HttpHostMeta, options: QuickOptions): Promise<HttpHostMeta> {
     const host = await EdgeProxy.GetHttpHostAsync(name) as unknown as Node[];
     const withRedirect = options.ssl && !options.httpsRedirect ? dropHttpsRedirectServer(host) : host;
-    const updated = applyLocationLines(withRedirect, proxyLocationLines(options), !!options.accessRole);
+    const withLocations = applyLocationLines(withRedirect, proxyLocationLines(options), !!options.accessRole);
+    const updated = applyServerLines(withLocations, serverLines(options));
     if (JSON.stringify(updated) === JSON.stringify(host)) return meta;
     return EdgeProxy.SaveHttpHostAsync(name, updated as unknown as HttpHost);
 }
@@ -123,9 +189,14 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
     const host = await EdgeProxy.GetHttpHostAsync(name) as unknown as Node[];
     const headers = findAll(host, n => n[0] === 'proxy_set_header');
     const hasSsl = findAll(host, n => n[0] === 'ssl_certificate').length > 0;
+    const main = mainServerChildren(host);
+    const protocols = main.find(c => c[0] === 'ssl_protocols');
     return {
         httpsRedirect: !hasSsl || host.some(isHttpsRedirectServer),
         websocket: headers.some(h => isHeader(h, 'Upgrade')),
         sendAuthHeader: !headers.some(h => isHeader(h, 'Authorization') && unquote(h[2]) === ''),
+        tls: protocols ? protocols.slice(1).filter(v => typeof v === 'string' && v).join(' ') : DEFAULT_TLS,
+        largeHeaders: main.some(c => c[0] === 'proxy_buffer_size'),
+        snippets: main.filter(isSnippetInclude).map(c => String(c[1])),
     };
 }
