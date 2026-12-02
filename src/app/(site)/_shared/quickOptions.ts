@@ -10,7 +10,9 @@ import { isDefaultListen, withDefaultFlag } from "./defaultServer";
 //
 //   httpsRedirect   with an SSL cert: keep (true) or drop (false) the generated `listen 80` server
 //                   that 301s to https. Drop it when a catch-all already redirects every name.
+//   (always)        proxied locations get `X-Forwarded-Host $host` (the address the visitor typed).
 //   websocket       proxied locations get `proxy_http_version 1.1` + Upgrade/Connection headers.
+//   readTimeout     proxied locations get `proxy_read_timeout <value>` unless blank (nginx: 60s).
 //   accessRole set  proxied locations get `X-Remote-User $remote_user`, plus `Authorization ""`
 //                   unless sendAuthHeader (basic-auth password stays away from the app).
 //   tls             with an SSL cert: `ssl_protocols <tls>` unless it is "default" (nginx's own default)
@@ -28,6 +30,7 @@ export interface QuickOptions {
     largeHeaders: boolean;
     snippets: string[];
     defaultServer: boolean;
+    readTimeout: string;
 }
 
 export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
@@ -35,11 +38,24 @@ export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
 export const DEFAULT_TLS = 'default';
 
 export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
-    httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false,
+    httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false, readTimeout: '',
 };
 
 /** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
 export const TLS_VERSIONS = ['SSLv2', 'SSLv3', 'TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3'] as const;
+
+export interface ParsedTimeout {
+    value: string | null;
+    error: string | null;
+}
+
+/** Validates an nginx time such as 600s, 10m or 1h. Blank means "use nginx's default". */
+export function parseTimeout(value: string): ParsedTimeout {
+    const trimmed = value.trim();
+    if (!trimmed) return { value: null, error: null };
+    if (!/^\d+(ms|s|m|h|d)?$/.test(trimmed)) return { value: null, error: 'Use a number with an optional unit, e.g. 600s, 10m or 1h.' };
+    return { value: trimmed, error: null };
+}
 
 export interface ParsedTls {
     versions: string[];
@@ -66,6 +82,8 @@ const LARGE_HEADER_LINES: Node[] = [
 const LARGE_HEADER_KEYS = LARGE_HEADER_LINES.map(l => l[0]);
 
 const USER_HEADER = 'X-Remote-User';
+const HOST_HEADER = 'X-Forwarded-Host';
+const HOST_LINE: Node = ["proxy_set_header", HOST_HEADER, "$host"];
 const EMPTY_VALUE = '""';
 const WEBSOCKET_LINES: Node[] = [
     ["proxy_http_version", "1.1"],
@@ -90,6 +108,11 @@ function isWebsocketLine(node: Node): boolean {
     return node[0] === 'proxy_http_version' || isHeader(node, 'Upgrade') || isHeader(node, 'Connection');
 }
 
+/** Lines in a proxied location that the form always rewrites (auth lines are handled separately). */
+function isManagedLocationLine(node: Node): boolean {
+    return isWebsocketLine(node) || isHeader(node, HOST_HEADER) || node[0] === 'proxy_read_timeout';
+}
+
 function childList(node: Node): Node[] | null {
     const last = node[node.length - 1];
     return Array.isArray(last) && last.every(isNode) ? last as Node[] : null;
@@ -112,7 +135,12 @@ function isHttpsRedirectServer(node: Node): boolean {
 }
 
 function proxyLocationLines(options: QuickOptions): Node[] {
-    const websocket = options.websocket ? WEBSOCKET_LINES : [];
+    const timeout = parseTimeout(options.readTimeout).value;
+    const websocket: Node[] = [
+        HOST_LINE,
+        ...(options.websocket ? WEBSOCKET_LINES : []),
+        ...(timeout ? [["proxy_read_timeout", timeout]] : []),
+    ];
     if (!options.accessRole) return websocket;
     const userLine: Node = ["proxy_set_header", USER_HEADER, "$remote_user"];
     const authLines: Node[] = options.sendAuthHeader ? [userLine] : [["proxy_set_header", "Authorization", EMPTY_VALUE], userLine];
@@ -127,7 +155,7 @@ function applyLocationLines(nodes: Node[], lines: Node[], shouldManageAuth: bool
         if (!children) return node;
         const updated = applyLocationLines(children, lines, shouldManageAuth);
         if (!isProxyLocation(node)) return withChildren(node, updated);
-        const kept = updated.filter(c => !isWebsocketLine(c)
+        const kept = updated.filter(c => !isManagedLocationLine(c)
             && !(shouldManageAuth && (isHeader(c, 'Authorization') || isHeader(c, USER_HEADER))));
         return withChildren(node, [...kept, ...lines]);
     });
@@ -202,5 +230,6 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
         largeHeaders: main.some(c => c[0] === 'proxy_buffer_size'),
         snippets: main.filter(isSnippetInclude).map(c => String(c[1])),
         defaultServer: main.some(isDefaultListen),
+        readTimeout: String(findAll(host, n => n[0] === 'proxy_read_timeout')[0]?.[1] ?? ''),
     };
 }
