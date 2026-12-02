@@ -7,6 +7,8 @@ export interface NginxDirs {
     sitesAvailable: string;
     sitesEnabled: string;
     ssl: string;
+    /** Certificates turned off in the app: kept here so nginx still holds every file */
+    sslDisabled: string;
     snippets: string;
     roles: string;
 }
@@ -17,6 +19,7 @@ export function GetNginxDirs(nginxRoot: string): NginxDirs {
         sitesAvailable: path.join(nginxRoot, 'sites-available'),
         sitesEnabled: path.join(nginxRoot, 'sites-enabled'),
         ssl: path.join(nginxRoot, 'ssl'),
+        sslDisabled: path.join(nginxRoot, 'ssl-disabled'),
         snippets: path.join(nginxRoot, 'snippets'),
         roles: path.join(nginxRoot, 'roles'),
     };

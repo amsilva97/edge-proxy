@@ -8,6 +8,7 @@ import { AppEnv } from "./appEnv";
 import { EdgeBlockData } from "./edgeDirective";
 import { BuildNginxConfig, BuildOptions, DEFAULT_CERT_EXT, FindUsedDirectiveValues, ParseNginxConfig } from "./nginxConfig";
 import { SyncDataFromNginxAsync } from "./edgeSync";
+import { buildLoadbalancerBase, buildProxyBase, buildRedirectBase, buildStaticBase, stripScheme } from "./quickBuilders";
 import { checkSession } from "./auth.actions";
 
 const DATA_ROOT = 'data';
@@ -21,12 +22,45 @@ namespace DataPaths {
     export const Roles = path.join(Root, 'roles')
 }
 
+// nginx holds a copy of everything, so Sync can rebuild the data folder from it:
+//   hosts         every host is a file in sites-available; enabled ones are linked from sites-enabled
+//   certificates  enabled ones in ssl/, disabled ones in ssl-disabled/
 namespace NginxPaths {
     const Root = AppEnv.nginxBasePath;
     export const HttpHosts = path.join(Root, 'sites-enabled');
+    export const HttpHostsAvailable = path.join(Root, 'sites-available');
     export const Snippets = path.join(Root, 'snippets');
     export const SslCertKeys = path.join(Root, 'ssl');
+    export const SslCertKeysDisabled = path.join(Root, 'ssl-disabled');
     export const Roles = path.join(Root, 'roles')
+}
+
+const DISABLED_SITE_SUFFIX = '.disabled';
+const PRIVATE_FILE_MODE = 0o600;
+
+/** Names become file names in nginx and data folders, so they must not hold a path. */
+function assertSafeName(name: string): void {
+    if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) throw new Error(`Invalid name: ${JSON.stringify(name)}`);
+}
+
+/** True when `err` says `dir` itself does not exist (Node may report the path relative or absolute). */
+function isMissingDir(err: unknown, dir: string): boolean {
+    const e = err as NodeJS.ErrnoException;
+    return e?.code === 'ENOENT' && !!e.path && path.resolve(e.path) === path.resolve(dir);
+}
+
+async function removeIfExists(file: string): Promise<void> {
+    await fs.rm(file, { force: true });
+}
+
+/** Symlinks the file; where symlinks aren't allowed (Windows without admin rights) it copies it instead. */
+async function LinkFileAsync(target: string, linkPath: string): Promise<void> {
+    try {
+        await fs.symlink(target, linkPath);
+    } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') throw err;
+        await fs.copyFile(target, linkPath);
+    }
 }
 
 //#region HttpHost
@@ -38,6 +72,7 @@ export async function GetHttpHostAsync(httpHostName: string): Promise<HttpHost> 
 }
 
 export async function SaveHttpHostAsync(httpHostName: string, httpHost: HttpHost): Promise<HttpHostMeta> {
+    assertSafeName(httpHostName);
     const httpHostPath: string = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
     const oldHttpHostMeta = await TryGetHttpHostMetaAsync(httpHostName);
     const oldUsedSsls = oldHttpHostMeta?.usedSsls ?? []
@@ -58,9 +93,11 @@ export async function SaveHttpHostAsync(httpHostName: string, httpHost: HttpHost
         // type: // We dont set this because it will override previous type
     });
 
-    // Update Enabled Config
+    // Update the nginx copy (sites-available always; the sites-enabled link only when enabled)
     if (oldHttpHostMeta.isEnabled) {
         await EnableHttpHostAsync(httpHostName)
+    } else {
+        await WriteAvailableHttpHostAsync(httpHostName)
     }
 
     // Update Attachments
@@ -74,24 +111,44 @@ export async function SaveHttpHostAsync(httpHostName: string, httpHost: HttpHost
 }
 
 export async function DeleteHttpHostAsync(httpHostName: string): Promise<void> {
-    const httpHostPath: string = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
-    await DisabledHttpHostAsync(httpHostName);
-    await fs.rm(httpHostPath, { force: true });
+    assertSafeName(httpHostName);
+    await removeIfExists(path.join(NginxPaths.HttpHosts, httpHostName));
+    await removeIfExists(path.join(NginxPaths.HttpHostsAvailable, httpHostName));
+    await removeIfExists(path.join(NginxPaths.HttpHostsAvailable, httpHostName + DISABLED_SITE_SUFFIX));
+    await removeIfExists(path.join(DataPaths.HttpHosts, `${httpHostName}.json`));
+    await removeIfExists(path.join(DataPaths.HttpHosts, `${httpHostName}.meta`));
+    await NginxActions.ReloadNginxAsync().catch(() => {});
+}
+
+/** Writes the host's config to sites-available/<name> (the copy nginx keeps whether or not it is enabled). */
+async function WriteAvailableHttpHostAsync(httpHostName: string): Promise<string> {
+    const httpHost: HttpHost = await GetHttpHostAsync(httpHostName);
+    const availablePath = path.join(NginxPaths.HttpHostsAvailable, httpHostName);
+    await fs.mkdir(NginxPaths.HttpHostsAvailable, { recursive: true });
+    await fs.writeFile(availablePath, BuildNginxConfig(httpHost, await GetBuildOptionsAsync()));
+    // an older "<name>.disabled" copy would be read by Sync as the same host
+    await removeIfExists(path.join(NginxPaths.HttpHostsAvailable, httpHostName + DISABLED_SITE_SUFFIX));
+    return availablePath;
 }
 
 export async function EnableHttpHostAsync(httpHostName: string): Promise<HttpHostMeta> {
-    const httpHost: HttpHost = await GetHttpHostAsync(httpHostName);
-    const nHttpHostPath: string = path.join(NginxPaths.HttpHosts, httpHostName);
-    const nginxConfig = BuildNginxConfig(httpHost, await GetBuildOptionsAsync());
-    await fs.writeFile(nHttpHostPath, nginxConfig);
+    assertSafeName(httpHostName);
+    const availablePath = await WriteAvailableHttpHostAsync(httpHostName);
+    const enabledPath = path.join(NginxPaths.HttpHosts, httpHostName);
+    await fs.mkdir(NginxPaths.HttpHosts, { recursive: true });
+    // replaces an older plain file or link; the content now lives in sites-available
+    await removeIfExists(enabledPath);
+    await LinkFileAsync(path.resolve(availablePath), enabledPath);
     await SaveHttpHostMetaAsync(httpHostName, { isEnabled: true });
     await NginxActions.ReloadNginxAsync().catch(() => {});
     return await GetHttpHostMetaAsync(httpHostName);
 }
 
+/** Removes the sites-enabled link only; the config stays in sites-available. */
 export async function DisabledHttpHostAsync(httpHostName: string): Promise<HttpHostMeta> {
-    const nHttpHostPath: string = path.join(NginxPaths.HttpHosts, httpHostName);
-    await fs.rm(nHttpHostPath, { force: true });
+    assertSafeName(httpHostName);
+    await WriteAvailableHttpHostAsync(httpHostName);
+    await removeIfExists(path.join(NginxPaths.HttpHosts, httpHostName));
     await SaveHttpHostMetaAsync(httpHostName, { isEnabled: false });
     await NginxActions.ReloadNginxAsync().catch(() => {});
     return await GetHttpHostMetaAsync(httpHostName);
@@ -105,7 +162,7 @@ export async function GetHttpHostMetaListAsync(): Promise<HttpHostMeta[]> {
                 .map((f: string) => GetHttpHostMetaAsync(f.slice(0, -5)))
         );
     } catch (err: any) {
-        if (err?.code == 'ENOENT' && err?.path == DataPaths.HttpHosts) return []
+        if (isMissingDir(err, DataPaths.HttpHosts)) return []
         throw err
     }
 }
@@ -145,6 +202,8 @@ export async function FindOrphanHttpHost(): Promise<string[]> {
 export async function ImportOrphanHttpHost(httpHostFileName: string): Promise<HttpHostMeta> {
     // strip extension (.conf etc.) to get the canonical host name used for data storage
     const httpHostName = path.parse(httpHostFileName).name;
+    assertSafeName(httpHostFileName);
+    assertSafeName(httpHostName);
 
     const dataPath = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
     const isOrphaned = await fs.access(dataPath).then(() => false).catch(() => true);
@@ -166,6 +225,7 @@ export async function ImportOrphanHttpHost(httpHostFileName: string): Promise<Ht
 }
 
 export async function ImportRawHttpHostAsync(httpHostName: string, rawNginxConfig: string): Promise<HttpHostMeta> {
+    assertSafeName(httpHostName);
     const dataPath = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
     const isManaged = await fs.access(dataPath).then(() => true).catch(() => false);
     if (isManaged) throw new Error(`${httpHostName} already exists`);
@@ -192,34 +252,10 @@ async function SaveHttpHostMetaAsync(httpHostName: string, httpHostMeta: Partial
 //#region HttpHost Quick Host
 export async function SaveHttpProxyHostAsync(httpHostName: string, source: string,
     destination: string, sslCertKeyName: string | null, accessRole: string | null): Promise<HttpHostMeta> {
-    const httpHost = []
-    const normalizedDestination = destination.replace(/^https?:\/\//, '');
+    const normalizedDestination = stripScheme(destination);
+    const httpHost = buildProxyBase(source, normalizedDestination, sslCertKeyName, accessRole);
 
-    // Redirect Server Context
-    if (sslCertKeyName) {
-        const redirectServerDirectives = [["listen", 80], ["server_name", source], ["return", "301 https://$host$request_uri"]]
-        httpHost.push(["server", redirectServerDirectives])
-    }
-
-    // Main Server Context
-    const location = ["location", "/", [
-        ["proxy_pass", 'http://' + normalizedDestination],
-        ["proxy_set_header", "Host", "$host"],
-        ["proxy_set_header", "X-Real-IP", "$remote_addr"],
-        ["proxy_set_header", "X-Forwarded-For", "$proxy_add_x_forwarded_for"],
-        ["proxy_set_header", "X-Forwarded-Proto", "$scheme"],
-    ]]
-    const basicAuth = accessRole
-        ? [["auth_basic", '"Authorization Required"'], ["auth_basic_user_file", accessRole]]
-        : []
-    const sslCertKeyDirectives = sslCertKeyName
-        ? [["ssl_certificate", sslCertKeyName], ["ssl_certificate_key", sslCertKeyName]]
-        : []
-    const mainServerDirectives = [["listen", sslCertKeyName ? 443 : 80, "", sslCertKeyName ? "ssl" : ""], ["server_name", source], ...basicAuth, ...sslCertKeyDirectives, location]
-    httpHost.push(["server", mainServerDirectives])
-
-    // Save Host
-    await SaveHttpHostAsync(httpHostName, httpHost as HttpHost)
+    await SaveHttpHostAsync(httpHostName, httpHost)
     return await SaveHttpHostMetaAsync(httpHostName, {
         type: HttpProxyType.Proxy,
         quickSetup: {
@@ -233,30 +269,8 @@ export async function SaveHttpProxyHostAsync(httpHostName: string, source: strin
 
 export async function SaveHttpLoadbalancerHostAsync(httpHostName: string, source: string,
     serverList: string[], sslCertKeyName: string | null, accessRole: string | null): Promise<HttpHostMeta> {
-    const httpHost = []
-
-    // Upstream block
-    const upstreamServers = serverList.map(s => ["server", s])
-    httpHost.push(["upstream", "backends", upstreamServers])
-
-    // SSL redirect server
-    if (sslCertKeyName) {
-        const redirectServerDirectives = [["listen", 80], ["server_name", source], ["return", "301 https://$host$request_uri"]]
-        httpHost.push(["server", redirectServerDirectives])
-    }
-
-    // Main server
-    const location = ["location", "/", [["proxy_pass", "http://backends"]]]
-    const basicAuth = accessRole
-        ? [["auth_basic", '"Authorization Required"'], ["auth_basic_user_file", accessRole]]
-        : []
-    const sslCertKeyDirectives = sslCertKeyName
-        ? [["ssl_certificate", sslCertKeyName], ["ssl_certificate_key", sslCertKeyName]]
-        : []
-    const mainServerDirectives = [["listen", sslCertKeyName ? 443 : 80, "", sslCertKeyName ? "ssl" : ""], ["server_name", source], ...basicAuth, ...sslCertKeyDirectives, location]
-    httpHost.push(["server", mainServerDirectives])
-
-    await SaveHttpHostAsync(httpHostName, httpHost as HttpHost)
+    const httpHost = buildLoadbalancerBase(source, serverList, sslCertKeyName, accessRole);
+    await SaveHttpHostAsync(httpHostName, httpHost)
     return await SaveHttpHostMetaAsync(httpHostName, {
         type: HttpProxyType.Loadbalancer,
         quickSetup: {
@@ -270,17 +284,9 @@ export async function SaveHttpLoadbalancerHostAsync(httpHostName: string, source
 
 export async function SaveHttpRedirectHostAsync(httpHostName: string, source: string,
     destination: string, isPermanent: boolean): Promise<HttpHostMeta> {
-    const statusCode = isPermanent ? 301 : 302
-    const normalizedDestination = destination.replace(/^https?:\/\//, '')
-    const httpHost = [
-        ["server", [
-            ["listen", 80],
-            ["server_name", source],
-            ["return", `${statusCode} http://${normalizedDestination}`]
-        ]]
-    ]
-
-    await SaveHttpHostAsync(httpHostName, httpHost as HttpHost)
+    const normalizedDestination = stripScheme(destination)
+    const httpHost = buildRedirectBase(source, normalizedDestination, isPermanent)
+    await SaveHttpHostAsync(httpHostName, httpHost)
     return await SaveHttpHostMetaAsync(httpHostName, {
         type: HttpProxyType.Redirect,
         quickSetup: {
@@ -293,34 +299,8 @@ export async function SaveHttpRedirectHostAsync(httpHostName: string, source: st
 
 export async function SaveHttpStaticHostAsync(httpHostName: string, source: string,
     pathToFile: string, isSpa: boolean, sslCertKeyName: string | null, accessRole: string | null): Promise<HttpHostMeta> {
-    const httpHost = []
-
-    // SSL redirect server
-    if (sslCertKeyName) {
-        const redirectServerDirectives = [["listen", 80], ["server_name", source], ["return", "301 https://$host$request_uri"]]
-        httpHost.push(["server", redirectServerDirectives])
-    }
-
-    // Main server
-    const location = ["location", "/", [["try_files", "$uri", "$uri/", isSpa ? "/index.html" : "=404"]]]
-    const basicAuth = accessRole
-        ? [["auth_basic", '"Authorization Required"'], ["auth_basic_user_file", accessRole]]
-        : []
-    const sslCertKeyDirectives = sslCertKeyName
-        ? [["ssl_certificate", sslCertKeyName], ["ssl_certificate_key", sslCertKeyName]]
-        : []
-    const mainServerDirectives = [
-        ["listen", sslCertKeyName ? 443 : 80, "", sslCertKeyName ? "ssl" : ""],
-        ["server_name", source],
-        ["root", pathToFile],
-        ["index", "index.html"],
-        ...basicAuth,
-        ...sslCertKeyDirectives,
-        location
-    ]
-    httpHost.push(["server", mainServerDirectives])
-
-    await SaveHttpHostAsync(httpHostName, httpHost as HttpHost)
+    const httpHost = buildStaticBase(source, pathToFile, isSpa, sslCertKeyName, accessRole);
+    await SaveHttpHostAsync(httpHostName, httpHost)
     return await SaveHttpHostMetaAsync(httpHostName, {
         type: HttpProxyType.Static,
         quickSetup: {
@@ -343,7 +323,7 @@ export async function GetSslCertKeyMetaListAsync(): Promise<SslCertKeyMeta[]> {
                 .map((f: string) => GetSslCertKeyMetaAsync(f.slice(0, -5)))
         );
     } catch (err: any) {
-        if (err?.code == 'ENOENT' && err?.path == DataPaths.SslCertKeys) return []
+        if (isMissingDir(err, DataPaths.SslCertKeys)) return []
         throw err
     }
 }
@@ -356,38 +336,57 @@ export async function GetSslCertKeyAsync(sslCertKeyName: string): Promise<SslCer
 }
 
 export async function SaveSslCertKeyAsync(sslCertKeyName: string, sslCertKey: SslCertKey): Promise<void> {
+    assertSafeName(sslCertKeyName);
     const sslCertKeyPath: string = path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.json`);
     await fs.mkdir(path.dirname(sslCertKeyPath), { recursive: true });
     await fs.writeFile(sslCertKeyPath, JSON.stringify(sslCertKey, null, 2));
     await SaveSslCertKeyMetaAsync(sslCertKeyName, { label: sslCertKeyName });
+    // keep the nginx copy current: ssl/ when enabled, ssl-disabled/ otherwise (new certs start disabled)
+    if ((await TryGetSslCertKeyMetaAsync(sslCertKeyName)).isEnabled) {
+        await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeys, NginxPaths.SslCertKeysDisabled);
+        await NginxActions.ReloadNginxAsync().catch(() => {});
+    } else {
+        await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeysDisabled, NginxPaths.SslCertKeys);
+    }
 }
 
 export async function DeleteSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
-    const sslCertKeyPath: string = path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.json`);
-    await DisabledSslCertKeyAsync(sslCertKeyName);
-    await fs.rm(sslCertKeyPath, { force: true });
+    assertSafeName(sslCertKeyName);
+    for (const dir of [NginxPaths.SslCertKeys, NginxPaths.SslCertKeysDisabled]) {
+        for (const file of await GetSslFilePathsAsync(sslCertKeyName, dir)) await removeIfExists(file);
+    }
+    await removeIfExists(path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.json`));
+    await removeIfExists(path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.meta`));
+    await NginxActions.ReloadNginxAsync().catch(() => {});
 }
 
-async function GetSslCertPathAsync(sslCertKeyName: string): Promise<string> {
+/** [cert, key] paths of a certificate inside the given ssl folder. */
+async function GetSslFilePathsAsync(sslCertKeyName: string, dir: string): Promise<[string, string]> {
     const certExt = (await TryGetSslCertKeyMetaAsync(sslCertKeyName)).certExt ?? DEFAULT_CERT_EXT;
-    return path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}${certExt}`);
+    return [path.join(dir, `${sslCertKeyName}${certExt}`), path.join(dir, `${sslCertKeyName}.key`)];
+}
+
+/** Writes the stored cert and key into `dir` and removes them from `otherDir`, so nginx keeps exactly one copy. */
+async function PlaceSslCertKeyAsync(sslCertKeyName: string, dir: string, otherDir: string): Promise<void> {
+    assertSafeName(sslCertKeyName);
+    const sslCertKey: SslCertKey = await GetSslCertKeyAsync(sslCertKeyName);
+    const [certPath, keyPath] = await GetSslFilePathsAsync(sslCertKeyName, dir);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(certPath, sslCertKey.cert);
+    await fs.writeFile(keyPath, sslCertKey.key, { mode: PRIVATE_FILE_MODE });
+    await fs.chmod(keyPath, PRIVATE_FILE_MODE);
+    for (const file of await GetSslFilePathsAsync(sslCertKeyName, otherDir)) await removeIfExists(file);
 }
 
 export async function EnableSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
-    const sslCertKey: SslCertKey = await GetSslCertKeyAsync(sslCertKeyName);
-    const nSslCerPath: string = await GetSslCertPathAsync(sslCertKeyName);
-    const nSslKeyPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.key`);
-    await fs.writeFile(nSslCerPath, sslCertKey.cert);
-    await fs.writeFile(nSslKeyPath, sslCertKey.key);
+    await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeys, NginxPaths.SslCertKeysDisabled);
     await SaveSslCertKeyMetaAsync(sslCertKeyName, { isEnabled: true });
     await NginxActions.ReloadNginxAsync();
 }
 
+/** Moves the cert and key to ssl-disabled/, so nginx stops loading them but still holds them. */
 export async function DisabledSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
-    const nSslCerPath: string = await GetSslCertPathAsync(sslCertKeyName);
-    const nSslKeyPath: string = path.join(NginxPaths.SslCertKeys, `${sslCertKeyName}.key`);
-    await fs.rm(nSslCerPath, { force: true });
-    await fs.rm(nSslKeyPath, { force: true });
+    await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeysDisabled, NginxPaths.SslCertKeys);
     await SaveSslCertKeyMetaAsync(sslCertKeyName, { isEnabled: false });
     await NginxActions.ReloadNginxAsync();
 }
@@ -445,7 +444,7 @@ export async function GetSnippetMetaListAsync(): Promise<SnippetMeta[]> {
                 .map((f: string) => GetSnippetMetaAsync(f.slice(0, -5)))
         );
     } catch (err: any) {
-        if (err?.code == 'ENOENT' && err?.path == DataPaths.Snippets) return []
+        if (isMissingDir(err, DataPaths.Snippets)) return []
         throw err
     }
 }
@@ -458,6 +457,7 @@ export async function GetSnippetAsync(snippetName: string): Promise<Snippet> {
 }
 
 export async function SaveSnippetAsync(snippetName: string, snippet: Snippet): Promise<void> {
+    assertSafeName(snippetName);
     const snippetPath: string = path.join(DataPaths.Snippets, `${snippetName}.json`);
     const nSnippetPath: string = path.join(NginxPaths.Snippets, snippetName);
     const nginxConfig = BuildNginxConfig(snippet, await GetBuildOptionsAsync());
@@ -470,10 +470,10 @@ export async function SaveSnippetAsync(snippetName: string, snippet: Snippet): P
 }
 
 export async function DeleteSnippetAsync(snippetName: string): Promise<void> {
-    const snippetPath: string = path.join(DataPaths.Snippets, `${snippetName}.json`);
-    const nSnippetPath: string = path.join(NginxPaths.Snippets, `${snippetName}`);
-    await fs.rm(snippetPath, { force: true });
-    await fs.rm(nSnippetPath, { force: true });
+    assertSafeName(snippetName);
+    await removeIfExists(path.join(DataPaths.Snippets, `${snippetName}.json`));
+    await removeIfExists(path.join(DataPaths.Snippets, `${snippetName}.meta`));
+    await removeIfExists(path.join(NginxPaths.Snippets, snippetName));
 }
 
 export async function GetSnippetMetaAsync(snippetName: string): Promise<SnippetMeta> {
@@ -528,7 +528,7 @@ export async function GetRoleListAsync(): Promise<Role[]> {
                 .map((f: string) => GetRoleAsync(f))
         );
     } catch (err: any) {
-        if (err?.code == 'ENOENT' && err?.path == DataPaths.Roles) return []
+        if (isMissingDir(err, DataPaths.Roles)) return []
         throw err
     }
 }
@@ -541,6 +541,7 @@ export async function GetRoleAsync(roleName: string): Promise<Role> {
 }
 
 export async function SaveRoleAsync(role: Role): Promise<void> {
+    assertSafeName(role.name);
     const rolePath: string = path.join(DataPaths.Roles, `${role.name}`);
     await fs.mkdir(path.dirname(rolePath), { recursive: true });
     await fs.writeFile(rolePath, JSON.stringify(role, null, 2));

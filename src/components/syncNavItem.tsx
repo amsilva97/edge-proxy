@@ -100,9 +100,10 @@ export default function SyncNavItem({ collapsed }: { collapsed: boolean }) {
                 {(state.step === 'confirm' || state.step === 'running') && (
                     <div className="flex flex-col gap-4">
                         <p className="text-sm text-zinc-600">
-                            Reads sites-available, sites-enabled, ssl, snippets and roles in the nginx folder and
-                            rebuilds the app&apos;s records to match. nginx itself is not changed. The current data
-                            folder is backed up first.
+                            Reads sites-available, sites-enabled, ssl, ssl-disabled, snippets and roles in the nginx
+                            folder and rebuilds the app&apos;s records to match: records nginx no longer has are removed,
+                            and each host gets the quick type (Proxy, Redirect, …) that reproduces it, or Advanced.
+                            nginx itself is not changed. The current data folder is backed up first.
                         </p>
                         <div className="flex justify-end gap-2">
                             <Button variant="outline" onClick={close} disabled={isRunning}>Cancel</Button>

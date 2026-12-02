@@ -7,10 +7,10 @@ import {
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, staticFlags, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
 import AdvancedToggle from '@/components/advancedToggle';
 import AdvancedSettings from '@/components/advancedSettings';
-import { STATIC_FIELDS, hasAdvanced, hasAdvancedErrors, pickAdvanced } from '../_shared/advancedFields';
+import { STATIC_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
 import { findDefaultConflict, quickListenPairs, conflictMessage } from '../_shared/defaultServer';
 
 import HttpsRedirectField from '@/components/httpsRedirectField';
@@ -97,10 +97,8 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
         }
         const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
-        const meta = await applyQuickOptions(slug, saved, {
-            ...DEFAULT_QUICK_FLAGS, ...pickAdvanced(flags, STATIC_FIELDS),
-            ssl: sslName, accessRole: role, sendAuthHeader: true, httpsRedirect: flags.httpsRedirect,
-        });
+        // staticFlags is the same rule Sync uses to recognise a Static host
+        const meta = await applyQuickOptions(slug, saved, { ...staticFlags(flags), ssl: sslName, accessRole: role });
         onSaved(meta);
         setBusy(false);
     }
