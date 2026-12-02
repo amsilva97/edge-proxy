@@ -1,6 +1,8 @@
 'use client';
 import { EdgeProxy } from "@/libs/edgeProxy";
 import { HttpHost, HttpHostMeta } from "@/types/types";
+import { isDefaultListen, withDefaultFlag } from "./defaultServer";
+import { DEFAULT_TLS, parseTls } from "./quickOptions";
 
 // The Redirect quick generator in src/libs (protected) only writes `listen 80` and
 // `return 301|302 http://<dest>`. The form saves through it (that sets the host's type), then this
@@ -13,6 +15,8 @@ import { HttpHost, HttpHostMeta } from "@/types/types";
 //   scheme         http or https in front of the destination
 //   keepPath       append $request_uri (path + query string)
 //   isPermanent / keepMethod   302 (neither), 301 (permanent), 307 (keep method), 308 (both)
+//   defaultServer  `default_server` on every listen line
+//   tls            with ssl: `ssl_protocols <tls>` unless "default"
 
 export type Scheme = 'http' | 'https';
 
@@ -25,12 +29,15 @@ export interface RedirectOptions {
     keepPath: boolean;
     isPermanent: boolean;
     keepMethod: boolean;
+    defaultServer: boolean;
+    tls: string;
 }
 
 export type RedirectFlags = Omit<RedirectOptions, 'source' | 'destination' | 'ssl'>;
 
 export const DEFAULT_REDIRECT_FLAGS: RedirectFlags = {
     scheme: 'https', httpsRedirect: true, keepPath: true, isPermanent: false, keepMethod: false,
+    defaultServer: false, tls: DEFAULT_TLS,
 };
 
 const KEEP_PATH = '$request_uri';
@@ -57,10 +64,14 @@ function buildServer(options: RedirectOptions): Node {
     const listens: Node[] = options.ssl
         ? [["listen", 443, "", "ssl"], ...(options.httpsRedirect ? [["listen", 80]] : [])]
         : [["listen", 80]];
-    const certs: Node[] = options.ssl ? [["ssl_certificate", options.ssl], ["ssl_certificate_key", options.ssl]] : [];
+    const versions = options.ssl ? parseTls(options.tls).versions : [];
+    const certs: Node[] = options.ssl ? [
+        ["ssl_certificate", options.ssl], ["ssl_certificate_key", options.ssl],
+        ...(versions.length ? [["ssl_protocols", ...versions]] : []),
+    ] : [];
     const target = `${options.scheme}://${options.destination}${options.keepPath ? KEEP_PATH : ''}`;
     return ["server", [
-        ...listens,
+        ...listens.map(l => withDefaultFlag(l, options.defaultServer)),
         ["server_name", options.source],
         ...certs,
         ["return", `${statusCode(options.isPermanent, options.keepMethod)} ${target}`],
@@ -102,6 +113,7 @@ export async function readRedirectOptions(name: string): Promise<ReadRedirect | 
     const certLine = children.find(c => c[0] === 'ssl_certificate');
     const hasSsl = !!certLine;
     const listens80 = children.some(c => c[0] === 'listen' && String(c[1]) === '80');
+    const protocols = children.find(c => c[0] === 'ssl_protocols');
     return {
         destination: keepPath ? rest.slice(0, -KEEP_PATH.length) : rest,
         ssl: certLine ? String(certLine[1]) : null,
@@ -110,6 +122,8 @@ export async function readRedirectOptions(name: string): Promise<ReadRedirect | 
         keepPath,
         isPermanent: status === 301 || status === 308,
         keepMethod: status === 307 || status === 308,
+        defaultServer: children.some(isDefaultListen),
+        tls: protocols ? protocols.slice(1).filter(v => typeof v === 'string' && v).join(' ') : DEFAULT_TLS,
         status,
     };
 }

@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { listProxies, deleteProxy, proxyExists, createProxy, enableProxy, disableProxy } from './scripts';
 import { HttpHostMeta, HttpProxyType } from '@/types/types';
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
+import { loadDefaultPairs } from '../_shared/defaultServer';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -73,9 +75,10 @@ export default function AdvancedConfigsPage() {
     const [deletingProxy, setDeletingProxy] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
     const router = useRouter();
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
 
     useEffect(() => {
-        listProxies().then(setProxies);
+        listProxies().then(list => { setProxies(list); loadDefaultPairs(list.map(h => h.label), setDefaults); });
     }, []);
 
     async function handleToggle(label: string, next: boolean) {
@@ -128,7 +131,7 @@ export default function AdvancedConfigsPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' }
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> }
                         ]}
                         data={proxies}
                         rowKey={row => row.label}

@@ -7,9 +7,16 @@ import {
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
     listSslCerts, listRoles,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, parseTls, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
+import AdvancedToggle from '@/components/advancedToggle';
+import DefaultServerField from '@/components/defaultServerField';
+import TlsField from '@/components/tlsField';
+import { findDefaultConflict, quickListenPairs, conflictMessage } from '../_shared/defaultServer';
+
 import HttpsRedirectField from '@/components/httpsRedirectField';
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
+import { loadDefaultPairs } from '../_shared/defaultServer';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -36,7 +43,9 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
     const [isSpa, setIsSpa] = useState(false);
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
-    const [httpsRedirect, setHttpsRedirect] = useState(true);
+    const [flags, setFlags] = useState<QuickOptionFlags>(DEFAULT_QUICK_FLAGS);
+    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [saveError, setSaveError] = useState('');
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
@@ -46,6 +55,9 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
     useEffect(() => {
         if (!open) return;
         setError('');
+        setSaveError('');
+        setFlags(DEFAULT_QUICK_FLAGS);
+        setShowAdvanced(false);
         setBusy(false);
         if (editMeta) {
             setSource(editMeta.quickSetup?.source ?? '');
@@ -53,8 +65,9 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setIsSpa(editMeta.quickSetup?.isSpa === 'true');
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
-            setHttpsRedirect(true);
-            readQuickOptions(editMeta.label).then(read => setHttpsRedirect(read.httpsRedirect)).catch(() => setHttpsRedirect(true));
+            readQuickOptions(editMeta.label)
+                .then(read => { setFlags(read); setShowAdvanced(read.defaultServer || read.tls !== DEFAULT_TLS); })
+                .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -63,7 +76,6 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setIsSpa(false);
             setSsl('');
             setAccessRole('');
-            setHttpsRedirect(true);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -79,8 +91,12 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
         }
         const sslName = ssl.trim() || null;
         const role = accessRole.trim() || null;
+        if (flags.defaultServer) {
+            const conflict = await findDefaultConflict(slug, quickListenPairs(!!sslName));
+            if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
+        }
         const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
-        const meta = await applyQuickOptions(slug, saved, { ...DEFAULT_QUICK_FLAGS, ssl: sslName, httpsRedirect, accessRole: role, sendAuthHeader: true });
+        const meta = await applyQuickOptions(slug, saved, { ...DEFAULT_QUICK_FLAGS, ssl: sslName, accessRole: role, sendAuthHeader: true, httpsRedirect: flags.httpsRedirect, tls: flags.tls, defaultServer: flags.defaultServer });
         onSaved(meta);
         setBusy(false);
     }
@@ -89,7 +105,8 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
         if (e.key === 'Enter') submit();
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && !!pathToFile.trim();
+    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!pathToFile.trim();
 
     return (
         <Dialog open={open} title={isEdit ? `Edit '${editMeta!.label}'` : 'New Static Host'} onCancel={onClose}>
@@ -148,7 +165,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                         ))}
                     </select>
                 </label>
-                {ssl && <HttpsRedirectField checked={httpsRedirect} onChange={setHttpsRedirect} />}
+                {ssl && <HttpsRedirectField checked={flags.httpsRedirect} onChange={v => setFlags(f => ({ ...f, httpsRedirect: v }))} />}
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
                         Access Role{' '}
@@ -161,8 +178,16 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                         ))}
                     </select>
                 </label>
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {showAdvanced && (
+                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
+                        <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlags(f => ({ ...f, defaultServer: v })); setSaveError(''); }} />
+                        {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
+                    </div>
+                )}
+                {saveError && <span className="text-xs text-red-500">{saveError}</span>}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>
@@ -182,7 +207,9 @@ export default function HttpStaticPage() {
     const [deletingStatic, setDeletingStatic] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
 
-    function refresh() { listHttpStatics().then(setStatics); }
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
+
+    function refresh() { listHttpStatics().then(list => { setStatics(list); loadDefaultPairs(list.map(h => h.label), setDefaults); }); }
 
     useEffect(() => {
         refresh();
@@ -220,6 +247,7 @@ export default function HttpStaticPage() {
                 onClose={() => setFormOpen(false)}
                 onSaved={meta => {
                     setFormOpen(false);
+                    loadDefaultPairs([meta.label], setDefaults);
                     setStatics(prev => {
                         if (!prev) return [meta];
                         const idx = prev.findIndex(s => s.label === meta.label);
@@ -254,7 +282,7 @@ export default function HttpStaticPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' },
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> },
                             {
                                 key: 'quickSetup.source',
                                 label: 'Source',
