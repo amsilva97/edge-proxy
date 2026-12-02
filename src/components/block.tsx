@@ -180,10 +180,26 @@ function Card({ data, depth = 0, context, onChange, onDelete, sslLabels, snippet
     const allParams = directive?.params ?? [];
     const nonCtxParams = allParams.filter(p => p.primitive !== 'context');
     const rest = data.slice(1) as unknown[];
-    const slotValues: string[] = rest.slice(0, nonCtxParams.length) as string[];
-    const children: EdgeBlockData[] = isCtx
-        ? ((rest[nonCtxParams.length] as EdgeBlockData[]) ?? [])
-        : [];
+    // Children are always the last item. A config can hold more header values than the directive
+    // has slots (`location = /x`, `location ~ \.php$`), so they are read up to the children.
+    const hasChildList = isCtx && Array.isArray(rest[rest.length - 1]);
+    const children: EdgeBlockData[] = hasChildList ? rest[rest.length - 1] as EdgeBlockData[] : [];
+    const header = (hasChildList ? rest.slice(0, -1) : rest) as string[];
+    const extraValues = header.length > nonCtxParams.length && nonCtxParams.length > 0;
+    const lastSlot = nonCtxParams.length - 1;
+    // the extra values are shown in the last slot ("= /x") and split back when saved
+    const slotValues: string[] = extraValues
+        ? [...header.slice(0, lastSlot), header.slice(lastSlot).join(' ')]
+        : header.slice(0, nonCtxParams.length);
+
+    /** Slot values as stored: unchanged extra values are kept, a location modifier becomes its own value. */
+    function toStorage(slots: string[]): string[] {
+        if (lastSlot < 0) return slots;
+        const last = slots[lastSlot];
+        if (extraValues && last === slotValues[lastSlot]) return [...slots.slice(0, lastSlot), ...header.slice(lastSlot)];
+        const modifier = name === 'location' && typeof last === 'string' ? last.match(/^(=|~\*?|\^~)\s+(.+)$/) : null;
+        return modifier ? [...slots.slice(0, lastSlot), modifier[1], modifier[2]] : slots;
+    }
 
     const [adding, setAdding] = useState(false);
     const [search, setSearch] = useState('');
@@ -209,8 +225,9 @@ function Card({ data, depth = 0, context, onChange, onDelete, sslLabels, snippet
     );
 
     function emit(nextSlots: string[], nextChildren: EdgeBlockData[]) {
-        if (isCtx) onChange?.([name, ...nextSlots, nextChildren] as unknown as EdgeBlockData);
-        else       onChange?.([name, ...nextSlots] as unknown as EdgeBlockData);
+        const stored = toStorage(nextSlots);
+        if (isCtx) onChange?.([name, ...stored, nextChildren] as unknown as EdgeBlockData);
+        else       onChange?.([name, ...stored] as unknown as EdgeBlockData);
     }
 
     function handleChildChange(i: number, updated: EdgeBlockData) {
