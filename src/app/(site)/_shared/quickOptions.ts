@@ -13,6 +13,10 @@ import { isDefaultListen, withDefaultFlag } from "./defaultServer";
 //   (always)        proxied locations get `X-Forwarded-Host $host` (the address the visitor typed).
 //   websocket       proxied locations get `proxy_http_version 1.1` + Upgrade/Connection headers.
 //   readTimeout     proxied locations get `proxy_read_timeout <value>` unless blank (nginx: 60s).
+//   uploadTimeout   `client_body_timeout` (server) + `proxy_send_timeout` (locations), unless blank (60s).
+//   maxUploadSize   `client_max_body_size <value>` in the main server, unless blank (nginx: 1m). 0 = no limit.
+//   streamUploads   proxied locations get `proxy_request_buffering off`.
+//   noIndex         `add_header X-Robots-Tag "noindex, nofollow" always` in the main server.
 //   accessRole set  proxied locations get `X-Remote-User $remote_user`, plus `Authorization ""`
 //                   unless sendAuthHeader (basic-auth password stays away from the app).
 //   tls             with an SSL cert: `ssl_protocols <tls>` unless it is "default" (nginx's own default)
@@ -31,6 +35,10 @@ export interface QuickOptions {
     snippets: string[];
     defaultServer: boolean;
     readTimeout: string;
+    uploadTimeout: string;
+    maxUploadSize: string;
+    streamUploads: boolean;
+    noIndex: boolean;
 }
 
 export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
@@ -39,6 +47,7 @@ export const DEFAULT_TLS = 'default';
 
 export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
     httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false, readTimeout: '',
+    uploadTimeout: '', maxUploadSize: '', streamUploads: false, noIndex: false,
 };
 
 /** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
@@ -54,6 +63,30 @@ export function parseTimeout(value: string): ParsedTimeout {
     const trimmed = value.trim();
     if (!trimmed) return { value: null, error: null };
     if (!/^\d+(ms|s|m|h|d)?$/.test(trimmed)) return { value: null, error: 'Use a number with an optional unit, e.g. 600s, 10m or 1h.' };
+    return { value: trimmed, error: null };
+}
+
+const SECONDS_PER_UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+
+/** "600s" / "10m" / "1h" / "90" → seconds (ms rounds up to a whole second). */
+export function timeoutSeconds(value: string): number {
+    const match = value.trim().match(/^(\d+)(ms|s|m|h|d)?$/);
+    if (!match) return 0;
+    const amount = Number(match[1]);
+    if (match[2] === 'ms') return Math.ceil(amount / 1000);
+    return amount * (SECONDS_PER_UNIT[match[2] ?? 's'] ?? 1);
+}
+
+export interface ParsedSize {
+    value: string | null;
+    error: string | null;
+}
+
+/** Validates an nginx size such as 0, 2m or 1g. Blank means "use nginx's default" (1m). */
+export function parseSize(value: string): ParsedSize {
+    const trimmed = value.trim();
+    if (!trimmed) return { value: null, error: null };
+    if (!/^\d+[kKmMgG]?$/.test(trimmed)) return { value: null, error: 'Use a number with an optional unit, e.g. 50m or 2g. 0 means no limit.' };
     return { value: trimmed, error: null };
 }
 
@@ -84,11 +117,14 @@ const LARGE_HEADER_KEYS = LARGE_HEADER_LINES.map(l => l[0]);
 const USER_HEADER = 'X-Remote-User';
 const HOST_HEADER = 'X-Forwarded-Host';
 const HOST_LINE: Node = ["proxy_set_header", HOST_HEADER, "$host"];
+const ROBOTS_HEADER = 'X-Robots-Tag';
+const NO_INDEX_LINE: Node = ["add_header", ROBOTS_HEADER, "noindex, nofollow", "always"];
 const EMPTY_VALUE = '""';
 const WEBSOCKET_LINES: Node[] = [
     ["proxy_http_version", "1.1"],
     ["proxy_set_header", "Upgrade", "$http_upgrade"],
-    ["proxy_set_header", "Connection", '"upgrade"'],
+    // stored unquoted: the nginx builder adds quotes itself (a quoted value would be sent as "upgrade" with quotes)
+    ["proxy_set_header", "Connection", "upgrade"],
 ];
 
 function isNode(value: unknown): value is Node {
@@ -110,7 +146,8 @@ function isWebsocketLine(node: Node): boolean {
 
 /** Lines in a proxied location that the form always rewrites (auth lines are handled separately). */
 function isManagedLocationLine(node: Node): boolean {
-    return isWebsocketLine(node) || isHeader(node, HOST_HEADER) || node[0] === 'proxy_read_timeout';
+    return isWebsocketLine(node) || isHeader(node, HOST_HEADER)
+        || ['proxy_read_timeout', 'proxy_send_timeout', 'proxy_request_buffering'].includes(node[0] as string);
 }
 
 function childList(node: Node): Node[] | null {
@@ -136,10 +173,13 @@ function isHttpsRedirectServer(node: Node): boolean {
 
 function proxyLocationLines(options: QuickOptions): Node[] {
     const timeout = parseTimeout(options.readTimeout).value;
+    const uploadTimeout = parseTimeout(options.uploadTimeout).value;
     const websocket: Node[] = [
         HOST_LINE,
         ...(options.websocket ? WEBSOCKET_LINES : []),
+        ...(options.streamUploads ? [["proxy_request_buffering", "off"]] : []),
         ...(timeout ? [["proxy_read_timeout", timeout]] : []),
+        ...(uploadTimeout ? [["proxy_send_timeout", uploadTimeout]] : []),
     ];
     if (!options.accessRole) return websocket;
     const userLine: Node = ["proxy_set_header", USER_HEADER, "$remote_user"];
@@ -172,14 +212,22 @@ function isSnippetInclude(node: Node): boolean {
 }
 
 function isManagedServerLine(node: Node): boolean {
-    return node[0] === 'ssl_protocols' || LARGE_HEADER_KEYS.includes(node[0] as string) || isSnippetInclude(node);
+    return ['ssl_protocols', 'client_max_body_size', 'client_body_timeout', ...LARGE_HEADER_KEYS].includes(node[0] as string)
+        || isSnippetInclude(node)
+        || (node[0] === 'add_header' && String(node[1]).toLowerCase() === ROBOTS_HEADER.toLowerCase());
 }
 
 function serverLines(options: QuickOptions): Node[] {
     const versions = options.ssl ? parseTls(options.tls).versions : [];
+    const maxUpload = parseSize(options.maxUploadSize).value;
+    const uploadTimeout = parseTimeout(options.uploadTimeout).value;
     return [
         ...(versions.length ? [["ssl_protocols", ...versions]] : []),
         ...(options.largeHeaders ? LARGE_HEADER_LINES : []),
+        ...(maxUpload ? [["client_max_body_size", maxUpload]] : []),
+        // client_body_timeout is stored in seconds; the nginx builder appends the "s"
+        ...(uploadTimeout ? [["client_body_timeout", timeoutSeconds(uploadTimeout)]] : []),
+        ...(options.noIndex ? [NO_INDEX_LINE] : []),
         ...options.snippets.map(name => ["include", name]),
     ];
 }
@@ -215,6 +263,13 @@ export async function applyQuickOptions(name: string, meta: HttpHostMeta, option
     return EdgeProxy.SaveHttpHostAsync(name, updated as unknown as HttpHost);
 }
 
+function readUploadTimeout(host: Node[], main: Node[]): string {
+    const send = findAll(host, n => n[0] === 'proxy_send_timeout')[0];
+    if (send) return String(send[1]);
+    const body = main.find(c => c[0] === 'client_body_timeout');
+    return body ? `${body[1]}s` : '';
+}
+
 /** Reads the options back from a saved host (for the edit form). */
 export async function readQuickOptions(name: string): Promise<QuickOptionFlags> {
     const host = await EdgeProxy.GetHttpHostAsync(name) as unknown as Node[];
@@ -231,5 +286,9 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
         snippets: main.filter(isSnippetInclude).map(c => String(c[1])),
         defaultServer: main.some(isDefaultListen),
         readTimeout: String(findAll(host, n => n[0] === 'proxy_read_timeout')[0]?.[1] ?? ''),
+        uploadTimeout: readUploadTimeout(host, main),
+        maxUploadSize: String(main.find(c => c[0] === 'client_max_body_size')?.[1] ?? ''),
+        streamUploads: findAll(host, n => n[0] === 'proxy_request_buffering' && n[1] === 'off').length > 0,
+        noIndex: main.some(c => c[0] === 'add_header' && String(c[1]).toLowerCase() === ROBOTS_HEADER.toLowerCase()),
     };
 }
