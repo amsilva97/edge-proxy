@@ -4,11 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { HttpHostMeta } from '@/types/types';
 import {
     listHttpProxies, proxyExists, saveHttpProxy,
-    deleteHttpProxy, enableHttpProxy, disableHttpProxy, listSslCerts, listRoles,
+    deleteHttpProxy, enableHttpProxy, disableHttpProxy, listSslCerts, listRoles, listSnippets,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, parseTls, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 import WebsocketField from '@/components/websocketField';
+import TlsField from '@/components/tlsField';
+import LargeHeadersField from '@/components/largeHeadersField';
+import SnippetsField from '@/components/snippetsField';
 import AdvancedToggle from '@/components/advancedToggle';
 import SendAuthHeaderField from '@/components/sendAuthHeaderField';
 import Toggle from '@/components/ui/toggle';
@@ -20,6 +23,10 @@ import Dialog from '@/components/dialog';
 import { Pencil, Trash2 } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
 
+function hasAdvanced(flags: QuickOptionFlags): boolean {
+    return flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
+}
+
 const selectCls = 'h-9 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50 disabled:cursor-not-allowed';
 
 interface ProxyFormDialogProps {
@@ -29,9 +36,10 @@ interface ProxyFormDialogProps {
     editMeta: HttpHostMeta | null;
     sslOptions: string[];
     roleOptions: string[];
+    snippetOptions: string[];
 }
 
-function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions }: ProxyFormDialogProps) {
+function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions, snippetOptions }: ProxyFormDialogProps) {
     const [name, setName] = useState('');
     const [source, setSource] = useState('');
     const [destination, setDestination] = useState('');
@@ -57,7 +65,7 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
             setFlags(DEFAULT_QUICK_FLAGS);
             setShowAdvanced(false);
             readQuickOptions(editMeta.label)
-                .then(read => { setFlags(read); setShowAdvanced(read.websocket); })
+                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(read)); })
                 .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
@@ -93,7 +101,8 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
         if (e.key === 'Enter') submit();
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
+    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
 
     return (
         <Dialog open={open} title={isEdit ? `Edit '${editMeta!.label}'` : 'New Proxy'} onCancel={onClose}>
@@ -166,6 +175,9 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
                 {showAdvanced && (
                     <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
                         <WebsocketField checked={flags.websocket} onChange={v => setFlags(f => ({ ...f, websocket: v }))} />
+                        <LargeHeadersField checked={flags.largeHeaders} onChange={v => setFlags(f => ({ ...f, largeHeaders: v }))} />
+                        {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
+                        <SnippetsField options={snippetOptions} selected={flags.snippets} onChange={v => setFlags(f => ({ ...f, snippets: v }))} />
                     </div>
                 )}
                 <div className="flex items-center gap-2 pt-1">
@@ -184,6 +196,7 @@ export default function HttpProxiesPage() {
     const [proxies, setProxies] = useState<HttpHostMeta[] | null>(null);
     const [sslOptions, setSslOptions] = useState<string[]>([]);
     const [roleOptions, setRoleOptions] = useState<string[]>([]);
+    const [snippetOptions, setSnippetOptions] = useState<string[]>([]);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
     const [formOpen, setFormOpen] = useState(false);
     const [editingProxy, setEditingProxy] = useState<string | null>(null);
@@ -196,6 +209,7 @@ export default function HttpProxiesPage() {
         refresh();
         listSslCerts().then(setSslOptions);
         listRoles().then(setRoleOptions);
+        listSnippets().then(setSnippetOptions);
     }, []);
 
     async function handleToggle(label: string, next: boolean) {
@@ -237,6 +251,7 @@ export default function HttpProxiesPage() {
                 editMeta={proxies?.find(p => p.label === editingProxy) ?? null}
                 sslOptions={sslOptions}
                 roleOptions={roleOptions}
+                snippetOptions={snippetOptions}
             />
 
             <div className="flex-1 overflow-auto p-5">

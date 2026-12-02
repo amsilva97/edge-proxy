@@ -7,7 +7,7 @@ import {
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
     listSslCerts, listRoles,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS } from '../_shared/quickOptions';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 import Toggle from '@/components/ui/toggle';
 import Toolbar from '@/components/toolbar';
@@ -80,7 +80,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
         const sslName = ssl.trim() || null;
         const role = accessRole.trim() || null;
         const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
-        const meta = await applyQuickOptions(slug, saved, { ssl: sslName, httpsRedirect, websocket: false, accessRole: role, sendAuthHeader: true });
+        const meta = await applyQuickOptions(slug, saved, { ...DEFAULT_QUICK_FLAGS, ssl: sslName, httpsRedirect, accessRole: role, sendAuthHeader: true });
         onSaved(meta);
         setBusy(false);
     }
