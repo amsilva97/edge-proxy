@@ -14,9 +14,9 @@ import SchemeUrlInput from '@/components/ui/schemeUrlInput';
 import ToggleField from '@/components/ui/toggleField';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 import AdvancedToggle from '@/components/advancedToggle';
-import DefaultServerField from '@/components/defaultServerField';
-import TlsField from '@/components/tlsField';
-import { parseTls, DEFAULT_TLS } from '../_shared/quickOptions';
+import AdvancedSettings from '@/components/advancedSettings';
+import { REDIRECT_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
+
 import { findDefaultConflict, quickListenPairs, conflictMessage, loadDefaultPairs } from '../_shared/defaultServer';
 
 import Toggle from '@/components/ui/toggle';
@@ -78,7 +78,7 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
                         isPermanent: read.isPermanent, keepMethod: read.keepMethod,
                         defaultServer: read.defaultServer, tls: read.tls,
                     });
-                    setShowAdvanced(read.defaultServer || read.tls !== DEFAULT_TLS);
+                    setShowAdvanced(hasAdvanced(REDIRECT_FIELDS, read, true));
                 })
                 .catch(() => setFlags(DEFAULT_REDIRECT_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
@@ -114,7 +114,7 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
         if (e.key === 'Enter') submit();
     }
 
-    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const tlsError = hasAdvancedErrors(REDIRECT_FIELDS, flags, !!ssl);
     const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
     const code = statusCode(flags.isPermanent, flags.keepMethod);
 
@@ -203,10 +203,7 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
                 />
                 <span className="text-xs text-zinc-500">Status code: <span className="font-medium text-zinc-700">{statusLabel(code)}</span></span>
                 {showAdvanced && (
-                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
-                        <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlag('defaultServer', v); setSaveError(''); }} />
-                        {ssl && <TlsField value={flags.tls} onChange={v => setFlag('tls', v)} />}
-                    </div>
+                    <AdvancedSettings fields={REDIRECT_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} />
                 )}
                 {saveError && <span className="text-xs text-red-500">{saveError}</span>}
                 <div className="flex items-center gap-2 pt-1">

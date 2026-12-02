@@ -7,12 +7,10 @@ import {
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, parseTls, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
 import AdvancedToggle from '@/components/advancedToggle';
-import DefaultServerField from '@/components/defaultServerField';
-import TlsField from '@/components/tlsField';
-import LargeHeadersField from '@/components/largeHeadersField';
-import SnippetsField from '@/components/snippetsField';
+import AdvancedSettings from '@/components/advancedSettings';
+import { STATIC_FIELDS, hasAdvanced, hasAdvancedErrors, pickAdvanced } from '../_shared/advancedFields';
 import { findDefaultConflict, quickListenPairs, conflictMessage } from '../_shared/defaultServer';
 
 import HttpsRedirectField from '@/components/httpsRedirectField';
@@ -69,7 +67,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
             readQuickOptions(editMeta.label)
-                .then(read => { setFlags(read); setShowAdvanced(read.defaultServer || read.largeHeaders || read.snippets.length > 0 || read.tls !== DEFAULT_TLS); })
+                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(STATIC_FIELDS, read, true)); })
                 .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
@@ -99,8 +97,10 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
         }
         const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
-        const meta = await applyQuickOptions(slug, saved, { ...DEFAULT_QUICK_FLAGS, ssl: sslName, accessRole: role, sendAuthHeader: true, httpsRedirect: flags.httpsRedirect, tls: flags.tls, defaultServer: flags.defaultServer,
-            largeHeaders: flags.largeHeaders, snippets: flags.snippets });
+        const meta = await applyQuickOptions(slug, saved, {
+            ...DEFAULT_QUICK_FLAGS, ...pickAdvanced(flags, STATIC_FIELDS),
+            ssl: sslName, accessRole: role, sendAuthHeader: true, httpsRedirect: flags.httpsRedirect,
+        });
         onSaved(meta);
         setBusy(false);
     }
@@ -109,7 +109,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
         if (e.key === 'Enter') submit();
     }
 
-    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const tlsError = hasAdvancedErrors(STATIC_FIELDS, flags, !!ssl);
     const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!pathToFile.trim();
 
     return (
@@ -183,12 +183,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                     </select>
                 </label>
                 {showAdvanced && (
-                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
-                        <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlags(f => ({ ...f, defaultServer: v })); setSaveError(''); }} />
-                        <LargeHeadersField checked={flags.largeHeaders} onChange={v => setFlags(f => ({ ...f, largeHeaders: v }))} />
-                        {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
-                        <SnippetsField options={snippetOptions} selected={flags.snippets} onChange={v => setFlags(f => ({ ...f, snippets: v }))} />
-                    </div>
+                    <AdvancedSettings fields={STATIC_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} snippetOptions={snippetOptions} />
                 )}
                 {saveError && <span className="text-xs text-red-500">{saveError}</span>}
                 <div className="flex items-center gap-2 pt-1">
