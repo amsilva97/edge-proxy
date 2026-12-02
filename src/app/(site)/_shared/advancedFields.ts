@@ -1,4 +1,4 @@
-import { DEFAULT_QUICK_FLAGS, type QuickOptionFlags, parseNetworks, parseSize, parseTimeout, parseTls } from "./quickOptions";
+import { DEFAULT_QUICK_FLAGS, STATIC_ADVANCED_FIELDS, type QuickOptionFlags, parseNetworks, parseSize, parseTimeout, parseTls } from "@/libs/quickOptions";
 
 // One list of the Advanced settings shared by the quick forms: which group each belongs to, what
 // counts as "changed from the default", and how its value is validated. The forms pass the fields
@@ -26,7 +26,7 @@ export const SSL_ONLY_FIELDS: AdvancedField[] = ['tls', 'hsts'];
 
 /** The fields each quick form offers. */
 export const PROXY_FIELDS: AdvancedField[] = ADVANCED_GROUPS.flatMap(g => g.fields);
-export const STATIC_FIELDS: AdvancedField[] = ['defaultServer', 'tls', 'hsts', 'noIndex', 'compression', 'allowedNetworks', 'largeHeaders', 'snippets'];
+export const STATIC_FIELDS: AdvancedField[] = [...STATIC_ADVANCED_FIELDS];
 export const REDIRECT_FIELDS: AdvancedField[] = ['defaultServer', 'tls'];
 
 /** Fields visible right now: supported by the form, and SSL-only fields only when SSL is set. */
@@ -70,9 +70,4 @@ export function hasAdvanced(fields: AdvancedField[], values: Partial<AdvancedVal
 /** Blocks saving while any visible field holds a value nginx would refuse. */
 export function hasAdvancedErrors(fields: AdvancedField[], values: Partial<AdvancedValues>, hasSsl: boolean): boolean {
     return visibleFields(fields, hasSsl).some(f => advancedError(f, values) !== null);
-}
-
-/** Only the given fields of `values`; everything else stays at its default (for forms that offer a subset). */
-export function pickAdvanced(values: Partial<AdvancedValues>, fields: AdvancedField[]): Partial<AdvancedValues> {
-    return Object.fromEntries(fields.filter(f => values[f] !== undefined).map(f => [f, values[f]]));
 }

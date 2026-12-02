@@ -1,58 +1,12 @@
 'use client';
 import { EdgeProxy } from "@/libs/edgeProxy";
+import { defaultPairs, pairLabel, type ConfigNode } from "@/libs/quickListen";
 
-// `listen … default_server` helpers shared by the quick forms and the host lists.
-// nginx allows one default server per address:port pair (`listen 443` and `listen 127.0.0.1:443`
-// are separate pairs), and refuses to start when two servers claim the same pair.
+// Default-server checks for the quick forms and host lists. The pure listen helpers live in
+// src/libs/quickListen.ts (shared with the quick builders and Sync's type detection).
+export * from "@/libs/quickListen";
 
-type Node = unknown[];
-
-const DEFAULT_FLAG = 'default_server';
-
-function childList(node: Node): Node[] {
-    const last = node[node.length - 1];
-    return Array.isArray(last) ? last as Node[] : [];
-}
-
-/** "443" / 443 → "*:443"; "0.0.0.0:80" → "*:80"; "127.0.0.1:50014" and "[::]:443" stay as written. */
-export function listenPair(value: unknown): string {
-    const text = String(value);
-    if (/^\d+$/.test(text)) return `*:${text}`;
-    if (text.startsWith('0.0.0.0:')) return `*:${text.slice('0.0.0.0:'.length)}`;
-    if (text.includes(':')) return text;
-    return `${text}:80`;
-}
-
-/** Short label for a pair: "*:443" → ":443". */
-export function pairLabel(pair: string): string {
-    return pair.startsWith('*:') ? pair.slice(1) : pair;
-}
-
-export function isDefaultListen(node: Node): boolean {
-    return node[0] === 'listen' && node.slice(2).includes(DEFAULT_FLAG);
-}
-
-/** Returns the listen line with default_server set or cleared (other flags kept in order). */
-export function withDefaultFlag(node: Node, isDefault: boolean): Node {
-    if (node[0] !== 'listen') return node;
-    const [, address, ...rest] = node;
-    const flags = rest.filter(v => v !== '' && v !== DEFAULT_FLAG);
-    if (!isDefault && flags.length === 0) return ['listen', address];
-    return ['listen', address, isDefault ? DEFAULT_FLAG : '', ...flags];
-}
-
-/** Address:port pairs a host's tree marks as default. */
-export function defaultPairs(host: Node[]): string[] {
-    return host
-        .filter(n => n[0] === 'server')
-        .flatMap(server => childList(server).filter(isDefaultListen).map(l => listenPair(l[1])));
-}
-
-/** Pairs the form's host will listen on: 443 with SSL, 80 without (and 80 too when `alsoHttp`). */
-export function quickListenPairs(hasSsl: boolean, alsoHttp = false): string[] {
-    if (!hasSsl) return ['*:80'];
-    return alsoHttp ? ['*:443', '*:80'] : ['*:443'];
-}
+type Node = ConfigNode;
 
 export interface DefaultConflict {
     host: string;
