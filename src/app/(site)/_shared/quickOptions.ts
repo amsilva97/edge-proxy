@@ -18,6 +18,10 @@ import { isDefaultListen, withDefaultFlag } from "./defaultServer";
 //   streamUploads   proxied locations get `proxy_request_buffering off`.
 //   streaming       proxied locations get `proxy_buffering off` (replies passed through as they arrive).
 //   noIndex         `add_header X-Robots-Tag "noindex, nofollow" always` in the main server.
+//   hsts            with an SSL cert: `add_header Strict-Transport-Security "max-age=31536000" always`.
+//   allowedNetworks `allow <each>; deny all;` in the main server, unless blank.
+//   backendHttps    proxied locations use `proxy_pass https://…` + `proxy_ssl_server_name on`.
+//   compression     gzip for text replies, including requests that came through a proxy (Cloudflare).
 //   accessRole set  proxied locations get `X-Remote-User $remote_user`, plus `Authorization ""`
 //                   unless sendAuthHeader (basic-auth password stays away from the app).
 //   tls             with an SSL cert: `ssl_protocols <tls>` unless it is "default" (nginx's own default)
@@ -41,6 +45,10 @@ export interface QuickOptions {
     streamUploads: boolean;
     streaming: boolean;
     noIndex: boolean;
+    hsts: boolean;
+    allowedNetworks: string;
+    backendHttps: boolean;
+    compression: boolean;
 }
 
 export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
@@ -50,6 +58,7 @@ export const DEFAULT_TLS = 'default';
 export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
     httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false, readTimeout: '',
     uploadTimeout: '', maxUploadSize: '', streamUploads: false, streaming: false, noIndex: false,
+    hsts: false, allowedNetworks: '', backendHttps: false, compression: false,
 };
 
 /** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
@@ -92,6 +101,22 @@ export function parseSize(value: string): ParsedSize {
     return { value: trimmed, error: null };
 }
 
+export interface ParsedNetworks {
+    networks: string[];
+    error: string | null;
+}
+
+const IPV4 = /^(\d{1,3})(\.\d{1,3}){3}(\/(\d|[12]\d|3[0-2]))?$/;
+const IPV6 = /^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/;
+
+/** Splits the Allowed networks field (commas, spaces or new lines) and checks each address or range. */
+export function parseNetworks(value: string): ParsedNetworks {
+    const tokens = value.split(/[\s,]+/).filter(Boolean);
+    const bad = tokens.filter(t => !(IPV4.test(t) && t.split('/')[0].split('.').every(n => Number(n) <= 255)) && !IPV6.test(t));
+    if (bad.length) return { networks: [], error: `Not an address or range: ${bad.join(', ')}. Use e.g. 10.0.0.0/8 or 192.168.1.20.` };
+    return { networks: [...new Set(tokens)], error: null };
+}
+
 export interface ParsedTls {
     versions: string[];
     error: string | null;
@@ -121,6 +146,16 @@ const HOST_HEADER = 'X-Forwarded-Host';
 const HOST_LINE: Node = ["proxy_set_header", HOST_HEADER, "$host"];
 const ROBOTS_HEADER = 'X-Robots-Tag';
 const NO_INDEX_LINE: Node = ["add_header", ROBOTS_HEADER, "noindex, nofollow", "always"];
+const HSTS_HEADER = 'Strict-Transport-Security';
+const HSTS_LINE: Node = ["add_header", HSTS_HEADER, "max-age=31536000", "always"];
+const GZIP_TYPES = ['text/plain', 'text/css', 'text/xml', 'application/json', 'application/javascript', 'application/xml', 'image/svg+xml'];
+const COMPRESSION_LINES: Node[] = [
+    ["gzip", "on"],
+    ["gzip_types", ...GZIP_TYPES],
+    ["gzip_proxied", "any"],
+    ["gzip_vary", "on"],
+];
+const COMPRESSION_KEYS = COMPRESSION_LINES.map(l => l[0] as string);
 const EMPTY_VALUE = '""';
 const WEBSOCKET_LINES: Node[] = [
     ["proxy_http_version", "1.1"],
@@ -149,7 +184,7 @@ function isWebsocketLine(node: Node): boolean {
 /** Lines in a proxied location that the form always rewrites (auth lines are handled separately). */
 function isManagedLocationLine(node: Node): boolean {
     return isWebsocketLine(node) || isHeader(node, HOST_HEADER)
-        || ['proxy_read_timeout', 'proxy_send_timeout', 'proxy_request_buffering', 'proxy_buffering'].includes(node[0] as string);
+        || ['proxy_read_timeout', 'proxy_send_timeout', 'proxy_request_buffering', 'proxy_buffering', 'proxy_ssl_server_name'].includes(node[0] as string);
 }
 
 function childList(node: Node): Node[] | null {
@@ -183,6 +218,7 @@ function proxyLocationLines(options: QuickOptions): Node[] {
         ...(options.streaming ? [["proxy_buffering", "off"]] : []),
         ...(timeout ? [["proxy_read_timeout", timeout]] : []),
         ...(uploadTimeout ? [["proxy_send_timeout", uploadTimeout]] : []),
+        ...(options.backendHttps ? [["proxy_ssl_server_name", "on"]] : []),
     ];
     if (!options.accessRole) return websocket;
     const userLine: Node = ["proxy_set_header", USER_HEADER, "$remote_user"];
@@ -192,13 +228,20 @@ function proxyLocationLines(options: QuickOptions): Node[] {
 
 // Returns a copy of the tree where every proxied location carries exactly the managed lines
 // (earlier websocket / Authorization / X-Remote-User lines are replaced, so saving twice is safe).
-function applyLocationLines(nodes: Node[], lines: Node[], shouldManageAuth: boolean): Node[] {
+/** proxy_pass http://x ↔ https://x, depending on "Backend uses HTTPS". */
+function withBackendScheme(node: Node, isHttps: boolean): Node {
+    if (node[0] !== 'proxy_pass' || typeof node[1] !== 'string') return node;
+    const target = node[1].replace(/^https?:\/\//, isHttps ? 'https://' : 'http://');
+    return target === node[1] ? node : ['proxy_pass', target, ...node.slice(2)];
+}
+
+function applyLocationLines(nodes: Node[], lines: Node[], shouldManageAuth: boolean, isHttps: boolean): Node[] {
     return nodes.map(node => {
         const children = childList(node);
         if (!children) return node;
-        const updated = applyLocationLines(children, lines, shouldManageAuth);
+        const updated = applyLocationLines(children, lines, shouldManageAuth, isHttps);
         if (!isProxyLocation(node)) return withChildren(node, updated);
-        const kept = updated.filter(c => !isManagedLocationLine(c)
+        const kept = updated.map(c => withBackendScheme(c, isHttps)).filter(c => !isManagedLocationLine(c)
             && !(shouldManageAuth && (isHeader(c, 'Authorization') || isHeader(c, USER_HEADER))));
         return withChildren(node, [...kept, ...lines]);
     });
@@ -214,16 +257,22 @@ function isSnippetInclude(node: Node): boolean {
     return node[0] === 'include' && typeof node[1] === 'string' && !node[1].startsWith('/');
 }
 
+function isAddHeader(node: Node, header: string): boolean {
+    return node[0] === 'add_header' && String(node[1]).toLowerCase() === header.toLowerCase();
+}
+
 function isManagedServerLine(node: Node): boolean {
-    return ['ssl_protocols', 'client_max_body_size', 'client_body_timeout', ...LARGE_HEADER_KEYS].includes(node[0] as string)
+    return ['ssl_protocols', 'client_max_body_size', 'client_body_timeout', ...LARGE_HEADER_KEYS, ...COMPRESSION_KEYS].includes(node[0] as string)
         || isSnippetInclude(node)
-        || (node[0] === 'add_header' && String(node[1]).toLowerCase() === ROBOTS_HEADER.toLowerCase());
+        || node[0] === 'allow' || (node[0] === 'deny' && node[1] === 'all')
+        || isAddHeader(node, ROBOTS_HEADER) || isAddHeader(node, HSTS_HEADER);
 }
 
 function serverLines(options: QuickOptions): Node[] {
     const versions = options.ssl ? parseTls(options.tls).versions : [];
     const maxUpload = parseSize(options.maxUploadSize).value;
     const uploadTimeout = parseTimeout(options.uploadTimeout).value;
+    const networks = parseNetworks(options.allowedNetworks).networks;
     return [
         ...(versions.length ? [["ssl_protocols", ...versions]] : []),
         ...(options.largeHeaders ? LARGE_HEADER_LINES : []),
@@ -231,6 +280,9 @@ function serverLines(options: QuickOptions): Node[] {
         // client_body_timeout is stored in seconds; the nginx builder appends the "s"
         ...(uploadTimeout ? [["client_body_timeout", timeoutSeconds(uploadTimeout)]] : []),
         ...(options.noIndex ? [NO_INDEX_LINE] : []),
+        ...(options.ssl && options.hsts ? [HSTS_LINE] : []),
+        ...(options.compression ? COMPRESSION_LINES : []),
+        ...(networks.length ? [...networks.map(n => ["allow", n]), ["deny", "all"]] : []),
         ...options.snippets.map(name => ["include", name]),
     ];
 }
@@ -260,7 +312,7 @@ function findAll(nodes: Node[], predicate: (n: Node) => boolean): Node[] {
 export async function applyQuickOptions(name: string, meta: HttpHostMeta, options: QuickOptions): Promise<HttpHostMeta> {
     const host = await EdgeProxy.GetHttpHostAsync(name) as unknown as Node[];
     const withRedirect = options.ssl && !options.httpsRedirect ? dropHttpsRedirectServer(host) : host;
-    const withLocations = applyLocationLines(withRedirect, proxyLocationLines(options), !!options.accessRole);
+    const withLocations = applyLocationLines(withRedirect, proxyLocationLines(options), !!options.accessRole, options.backendHttps);
     const updated = applyServerLines(withLocations, serverLines(options), options.defaultServer);
     if (JSON.stringify(updated) === JSON.stringify(host)) return meta;
     return EdgeProxy.SaveHttpHostAsync(name, updated as unknown as HttpHost);
@@ -293,6 +345,11 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
         maxUploadSize: String(main.find(c => c[0] === 'client_max_body_size')?.[1] ?? ''),
         streamUploads: findAll(host, n => n[0] === 'proxy_request_buffering' && n[1] === 'off').length > 0,
         streaming: findAll(host, n => n[0] === 'proxy_buffering' && n[1] === 'off').length > 0,
-        noIndex: main.some(c => c[0] === 'add_header' && String(c[1]).toLowerCase() === ROBOTS_HEADER.toLowerCase()),
+        noIndex: main.some(c => isAddHeader(c, ROBOTS_HEADER)),
+        hsts: main.some(c => isAddHeader(c, HSTS_HEADER)),
+        allowedNetworks: main.some(c => c[0] === 'deny' && c[1] === 'all')
+            ? main.filter(c => c[0] === 'allow').map(c => String(c[1])).join(', ') : '',
+        backendHttps: findAll(host, n => n[0] === 'proxy_pass' && /^https:\/\//.test(String(n[1]))).length > 0,
+        compression: main.some(c => c[0] === 'gzip_types'),
     };
 }

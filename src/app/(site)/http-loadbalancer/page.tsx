@@ -7,21 +7,12 @@ import {
     deleteLoadbalancer, enableLoadbalancer, disableLoadbalancer,
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
-import { applyQuickOptions, readQuickOptions, parseTls, parseTimeout, parseSize, DEFAULT_QUICK_FLAGS, DEFAULT_TLS, QuickOptionFlags } from '../_shared/quickOptions';
+import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
 import HttpsRedirectField from '@/components/httpsRedirectField';
-import WebsocketField from '@/components/websocketField';
-import TlsField from '@/components/tlsField';
-import ReadTimeoutField from '@/components/readTimeoutField';
-import UploadTimeoutField from '@/components/uploadTimeoutField';
-import MaxUploadSizeField from '@/components/maxUploadSizeField';
-import StreamUploadsField from '@/components/streamUploadsField';
-import StreamingField from '@/components/streamingField';
-import NoIndexField from '@/components/noIndexField';
-import DefaultServerField from '@/components/defaultServerField';
 
-import LargeHeadersField from '@/components/largeHeadersField';
-import SnippetsField from '@/components/snippetsField';
 import AdvancedToggle from '@/components/advancedToggle';
+import AdvancedSettings from '@/components/advancedSettings';
+import { PROXY_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
 import SendAuthHeaderField from '@/components/sendAuthHeaderField';
 import Toggle from '@/components/ui/toggle';
 import HostNameCell from '@/components/hostNameCell';
@@ -33,10 +24,6 @@ import Table from '@/components/ui/table';
 import Dialog from '@/components/dialog';
 import { Pencil, Trash2, X } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
-
-function hasAdvanced(flags: QuickOptionFlags): boolean {
-    return !!flags.readTimeout || !!flags.uploadTimeout || !!flags.maxUploadSize || flags.streamUploads || flags.streaming || flags.noIndex || flags.defaultServer || flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
-}
 
 const selectCls = 'h-9 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50 disabled:cursor-not-allowed';
 
@@ -81,7 +68,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setFlags(DEFAULT_QUICK_FLAGS);
             setShowAdvanced(false);
             readQuickOptions(editMeta.label)
-                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(read)); })
+                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(PROXY_FIELDS, read, true)); })
                 .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
@@ -129,8 +116,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
         setBusy(false);
     }
 
-    const tlsError = (!!ssl && !!parseTls(flags.tls).error) || !!parseTimeout(flags.readTimeout).error
-        || !!parseTimeout(flags.uploadTimeout).error || !!parseSize(flags.maxUploadSize).error;
+    const tlsError = hasAdvancedErrors(PROXY_FIELDS, flags, !!ssl);
     const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && servers.length > 0;
 
     return (
@@ -211,19 +197,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
                 </label>
                 {accessRole && <SendAuthHeaderField checked={flags.sendAuthHeader} onChange={v => setFlags(f => ({ ...f, sendAuthHeader: v }))} />}
                 {showAdvanced && (
-                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
-                        <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlags(f => ({ ...f, defaultServer: v })); setSaveError(''); }} />
-                        <WebsocketField checked={flags.websocket} onChange={v => setFlags(f => ({ ...f, websocket: v }))} />
-                        <ReadTimeoutField value={flags.readTimeout} onChange={v => setFlags(f => ({ ...f, readTimeout: v }))} />
-                        <MaxUploadSizeField value={flags.maxUploadSize} onChange={v => setFlags(f => ({ ...f, maxUploadSize: v }))} />
-                        <UploadTimeoutField value={flags.uploadTimeout} onChange={v => setFlags(f => ({ ...f, uploadTimeout: v }))} />
-                        <StreamUploadsField checked={flags.streamUploads} onChange={v => setFlags(f => ({ ...f, streamUploads: v }))} />
-                        <StreamingField checked={flags.streaming} onChange={v => setFlags(f => ({ ...f, streaming: v }))} />
-                        <NoIndexField checked={flags.noIndex} onChange={v => setFlags(f => ({ ...f, noIndex: v }))} />
-                        <LargeHeadersField checked={flags.largeHeaders} onChange={v => setFlags(f => ({ ...f, largeHeaders: v }))} />
-                        {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
-                        <SnippetsField options={snippetOptions} selected={flags.snippets} onChange={v => setFlags(f => ({ ...f, snippets: v }))} />
-                    </div>
+                    <AdvancedSettings fields={PROXY_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} snippetOptions={snippetOptions} />
                 )}
                 {saveError && <span className="text-xs text-red-500">{saveError}</span>}
                 <div className="flex items-center gap-2 pt-1">
