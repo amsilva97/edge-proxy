@@ -13,7 +13,14 @@ import {
 import SchemeUrlInput from '@/components/ui/schemeUrlInput';
 import ToggleField from '@/components/ui/toggleField';
 import HttpsRedirectField from '@/components/httpsRedirectField';
+import AdvancedToggle from '@/components/advancedToggle';
+import DefaultServerField from '@/components/defaultServerField';
+import TlsField from '@/components/tlsField';
+import { parseTls, DEFAULT_TLS } from '../_shared/quickOptions';
+import { findDefaultConflict, quickListenPairs, conflictMessage, loadDefaultPairs } from '../_shared/defaultServer';
+
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -39,6 +46,8 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
     const [ssl, setSsl] = useState('');
     const [flags, setFlags] = useState<RedirectFlags>(DEFAULT_REDIRECT_FLAGS);
     const [error, setError] = useState('');
+    const [saveError, setSaveError] = useState('');
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
     const sourceRef = useRef<HTMLInputElement>(null);
@@ -51,6 +60,8 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
     useEffect(() => {
         if (!open) return;
         setError('');
+        setSaveError('');
+        setShowAdvanced(false);
         setBusy(false);
         setFlags(DEFAULT_REDIRECT_FLAGS);
         setSsl('');
@@ -65,7 +76,9 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
                     setFlags({
                         scheme: read.scheme, httpsRedirect: read.httpsRedirect, keepPath: read.keepPath,
                         isPermanent: read.isPermanent, keepMethod: read.keepMethod,
+                        defaultServer: read.defaultServer, tls: read.tls,
                     });
+                    setShowAdvanced(read.defaultServer || read.tls !== DEFAULT_TLS);
                 })
                 .catch(() => setFlags(DEFAULT_REDIRECT_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
@@ -87,6 +100,10 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
             return;
         }
         const options = { ...flags, source: source.trim(), destination: destination.trim(), ssl: ssl.trim() || null };
+        if (flags.defaultServer) {
+            const conflict = await findDefaultConflict(slug, quickListenPairs(!!options.ssl, flags.httpsRedirect));
+            if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
+        }
         const saved = await saveHttpRedirect(slug, options.source, options.destination, options.isPermanent);
         const meta = await applyRedirectOptions(slug, saved, options);
         onSaved(meta);
@@ -97,7 +114,8 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
         if (e.key === 'Enter') submit();
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
+    const tlsError = !!ssl && !!parseTls(flags.tls).error;
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
     const code = statusCode(flags.isPermanent, flags.keepMethod);
 
     return (
@@ -184,8 +202,16 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: Re
                     hint="Uploads, form posts and API calls are re-sent as-is. Off lets browsers switch them to a plain page load."
                 />
                 <span className="text-xs text-zinc-500">Status code: <span className="font-medium text-zinc-700">{statusLabel(code)}</span></span>
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {showAdvanced && (
+                    <div className="flex flex-col gap-4 border-t border-zinc-200 pt-4">
+                        <DefaultServerField checked={flags.defaultServer} onChange={v => { setFlag('defaultServer', v); setSaveError(''); }} />
+                        {ssl && <TlsField value={flags.tls} onChange={v => setFlag('tls', v)} />}
+                    </div>
+                )}
+                {saveError && <span className="text-xs text-red-500">{saveError}</span>}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>
@@ -213,9 +239,10 @@ export default function HttpRedirectsPage() {
     const [deleting, setDeleting] = useState(false);
     const [sslOptions, setSslOptions] = useState<string[]>([]);
     const [details, setDetails] = useState<Record<string, ReadRedirect | null>>({});
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
 
     useEffect(() => {
-        listHttpRedirects().then(list => { setRedirects(list); loadRedirectDetails(list.map(r => r.label), setDetails); });
+        listHttpRedirects().then(list => { setRedirects(list); loadRedirectDetails(list.map(r => r.label), setDetails); loadDefaultPairs(list.map(r => r.label), setDefaults); });
         listSslCerts().then(setSslOptions);
     }, []);
 
@@ -250,6 +277,7 @@ export default function HttpRedirectsPage() {
                 onSaved={meta => {
                     setFormOpen(false);
                     loadRedirectDetails([meta.label], setDetails);
+                    loadDefaultPairs([meta.label], setDefaults);
                     setRedirects(prev => {
                         if (!prev) return [meta];
                         const idx = prev.findIndex(r => r.label === meta.label);
@@ -283,7 +311,7 @@ export default function HttpRedirectsPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' },
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> },
                             {
                                 key: 'quickSetup.source',
                                 label: 'Source',

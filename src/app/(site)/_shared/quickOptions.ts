@@ -1,6 +1,7 @@
 'use client';
 import { EdgeProxy } from "@/libs/edgeProxy";
 import { HttpHost, HttpHostMeta } from "@/types/types";
+import { isDefaultListen, withDefaultFlag } from "./defaultServer";
 
 // Options the quick-form generators in src/libs can't produce yet (protected folder). The form
 // saves through the generator first, then this adjusts the tree and saves it once more through
@@ -15,6 +16,7 @@ import { HttpHost, HttpHostMeta } from "@/types/types";
 //   tls             with an SSL cert: `ssl_protocols <tls>` unless it is "default" (nginx's own default)
 //   largeHeaders    proxy_buffer_size / proxy_buffers / proxy_busy_buffers_size for big cookies/tokens
 //   snippets        `include <snippet>` in the main server, before its locations
+//   defaultServer   `default_server` on the main server's listen lines
 
 export interface QuickOptions {
     ssl: string | null;
@@ -25,6 +27,7 @@ export interface QuickOptions {
     tls: string;
     largeHeaders: boolean;
     snippets: string[];
+    defaultServer: boolean;
 }
 
 export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
@@ -32,7 +35,7 @@ export type QuickOptionFlags = Omit<QuickOptions, 'ssl' | 'accessRole'>;
 export const DEFAULT_TLS = 'default';
 
 export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
-    httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [],
+    httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false,
 };
 
 /** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
@@ -155,10 +158,10 @@ function serverLines(options: QuickOptions): Node[] {
 
 // Every server except the HTTP->HTTPS companion gets exactly the managed lines, placed before its
 // first location (earlier copies are replaced, so saving twice is safe).
-function applyServerLines(nodes: Node[], lines: Node[]): Node[] {
+function applyServerLines(nodes: Node[], lines: Node[], isDefault: boolean): Node[] {
     return nodes.map(node => {
         if (node[0] !== 'server' || isHttpsRedirectServer(node)) return node;
-        const kept = (childList(node) ?? []).filter(c => !isManagedServerLine(c));
+        const kept = (childList(node) ?? []).filter(c => !isManagedServerLine(c)).map(c => withDefaultFlag(c, isDefault));
         const firstLocation = kept.findIndex(c => c[0] === 'location');
         const at = firstLocation < 0 ? kept.length : firstLocation;
         return withChildren(node, [...kept.slice(0, at), ...lines, ...kept.slice(at)]);
@@ -179,7 +182,7 @@ export async function applyQuickOptions(name: string, meta: HttpHostMeta, option
     const host = await EdgeProxy.GetHttpHostAsync(name) as unknown as Node[];
     const withRedirect = options.ssl && !options.httpsRedirect ? dropHttpsRedirectServer(host) : host;
     const withLocations = applyLocationLines(withRedirect, proxyLocationLines(options), !!options.accessRole);
-    const updated = applyServerLines(withLocations, serverLines(options));
+    const updated = applyServerLines(withLocations, serverLines(options), options.defaultServer);
     if (JSON.stringify(updated) === JSON.stringify(host)) return meta;
     return EdgeProxy.SaveHttpHostAsync(name, updated as unknown as HttpHost);
 }
@@ -198,5 +201,6 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
         tls: protocols ? protocols.slice(1).filter(v => typeof v === 'string' && v).join(' ') : DEFAULT_TLS,
         largeHeaders: main.some(c => c[0] === 'proxy_buffer_size'),
         snippets: main.filter(isSnippetInclude).map(c => String(c[1])),
+        defaultServer: main.some(isDefaultListen),
     };
 }
