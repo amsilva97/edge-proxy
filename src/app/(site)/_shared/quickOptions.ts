@@ -16,6 +16,7 @@ import { isDefaultListen, withDefaultFlag } from "./defaultServer";
 //   uploadTimeout   `client_body_timeout` (server) + `proxy_send_timeout` (locations), unless blank (60s).
 //   maxUploadSize   `client_max_body_size <value>` in the main server, unless blank (nginx: 1m). 0 = no limit.
 //   streamUploads   proxied locations get `proxy_request_buffering off`.
+//   streaming       proxied locations get `proxy_buffering off` (replies passed through as they arrive).
 //   noIndex         `add_header X-Robots-Tag "noindex, nofollow" always` in the main server.
 //   accessRole set  proxied locations get `X-Remote-User $remote_user`, plus `Authorization ""`
 //                   unless sendAuthHeader (basic-auth password stays away from the app).
@@ -38,6 +39,7 @@ export interface QuickOptions {
     uploadTimeout: string;
     maxUploadSize: string;
     streamUploads: boolean;
+    streaming: boolean;
     noIndex: boolean;
 }
 
@@ -47,7 +49,7 @@ export const DEFAULT_TLS = 'default';
 
 export const DEFAULT_QUICK_FLAGS: QuickOptionFlags = {
     httpsRedirect: true, websocket: false, sendAuthHeader: false, tls: DEFAULT_TLS, largeHeaders: false, snippets: [], defaultServer: false, readTimeout: '',
-    uploadTimeout: '', maxUploadSize: '', streamUploads: false, noIndex: false,
+    uploadTimeout: '', maxUploadSize: '', streamUploads: false, streaming: false, noIndex: false,
 };
 
 /** The values nginx accepts for ssl_protocols, in the order the directive lists them. */
@@ -147,7 +149,7 @@ function isWebsocketLine(node: Node): boolean {
 /** Lines in a proxied location that the form always rewrites (auth lines are handled separately). */
 function isManagedLocationLine(node: Node): boolean {
     return isWebsocketLine(node) || isHeader(node, HOST_HEADER)
-        || ['proxy_read_timeout', 'proxy_send_timeout', 'proxy_request_buffering'].includes(node[0] as string);
+        || ['proxy_read_timeout', 'proxy_send_timeout', 'proxy_request_buffering', 'proxy_buffering'].includes(node[0] as string);
 }
 
 function childList(node: Node): Node[] | null {
@@ -178,6 +180,7 @@ function proxyLocationLines(options: QuickOptions): Node[] {
         HOST_LINE,
         ...(options.websocket ? WEBSOCKET_LINES : []),
         ...(options.streamUploads ? [["proxy_request_buffering", "off"]] : []),
+        ...(options.streaming ? [["proxy_buffering", "off"]] : []),
         ...(timeout ? [["proxy_read_timeout", timeout]] : []),
         ...(uploadTimeout ? [["proxy_send_timeout", uploadTimeout]] : []),
     ];
@@ -289,6 +292,7 @@ export async function readQuickOptions(name: string): Promise<QuickOptionFlags> 
         uploadTimeout: readUploadTimeout(host, main),
         maxUploadSize: String(main.find(c => c[0] === 'client_max_body_size')?.[1] ?? ''),
         streamUploads: findAll(host, n => n[0] === 'proxy_request_buffering' && n[1] === 'off').length > 0,
+        streaming: findAll(host, n => n[0] === 'proxy_buffering' && n[1] === 'off').length > 0,
         noIndex: main.some(c => c[0] === 'add_header' && String(c[1]).toLowerCase() === ROBOTS_HEADER.toLowerCase()),
     };
 }

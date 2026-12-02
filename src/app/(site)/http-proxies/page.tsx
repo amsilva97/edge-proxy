@@ -14,6 +14,7 @@ import ReadTimeoutField from '@/components/readTimeoutField';
 import UploadTimeoutField from '@/components/uploadTimeoutField';
 import MaxUploadSizeField from '@/components/maxUploadSizeField';
 import StreamUploadsField from '@/components/streamUploadsField';
+import StreamingField from '@/components/streamingField';
 import NoIndexField from '@/components/noIndexField';
 import DefaultServerField from '@/components/defaultServerField';
 
@@ -33,7 +34,7 @@ import { Pencil, Trash2 } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
 
 function hasAdvanced(flags: QuickOptionFlags): boolean {
-    return !!flags.readTimeout || !!flags.uploadTimeout || !!flags.maxUploadSize || flags.streamUploads || flags.noIndex || flags.defaultServer || flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
+    return !!flags.readTimeout || !!flags.uploadTimeout || !!flags.maxUploadSize || flags.streamUploads || flags.streaming || flags.noIndex || flags.defaultServer || flags.websocket || flags.largeHeaders || flags.snippets.length > 0 || flags.tls !== DEFAULT_TLS;
 }
 
 const selectCls = 'h-9 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50 disabled:cursor-not-allowed';
@@ -196,6 +197,7 @@ function ProxyFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOpt
                         <MaxUploadSizeField value={flags.maxUploadSize} onChange={v => setFlags(f => ({ ...f, maxUploadSize: v }))} />
                         <UploadTimeoutField value={flags.uploadTimeout} onChange={v => setFlags(f => ({ ...f, uploadTimeout: v }))} />
                         <StreamUploadsField checked={flags.streamUploads} onChange={v => setFlags(f => ({ ...f, streamUploads: v }))} />
+                        <StreamingField checked={flags.streaming} onChange={v => setFlags(f => ({ ...f, streaming: v }))} />
                         <NoIndexField checked={flags.noIndex} onChange={v => setFlags(f => ({ ...f, noIndex: v }))} />
                         <LargeHeadersField checked={flags.largeHeaders} onChange={v => setFlags(f => ({ ...f, largeHeaders: v }))} />
                         {ssl && <TlsField value={flags.tls} onChange={v => setFlags(f => ({ ...f, tls: v }))} />}
