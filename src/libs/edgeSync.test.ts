@@ -298,18 +298,22 @@ describe('roles', () => {
 });
 
 describe('backups', () => {
-    test('copies the data folder before changing it', async () => {
+    test('makes a sync_backup of the nginx and data folders before changing anything', async () => {
         await write(host('mine', 'json'), '[]');
         await write(host('mine', 'meta'), '{}');
+        await write(path.join(nginxRoot, 'sites-available', 'site'), 'server { server_name a; }');
 
         const report = await sync();
 
-        expect(report.backupPath).toBe(path.join(backupRoot, 'sync-20261128T200000Z'));
-        expect(await exists(path.join(report.backupPath!, 'http-hosts', 'mine.json'))).toBe(true);
+        expect(report.backupName).toBe('sync_backup_20261128T200000Z');
+        const backup = path.join(backupRoot, report.backupName!);
+        expect(await exists(path.join(backup, 'data', 'http-hosts', 'mine.json'))).toBe(true);
+        expect(await exists(path.join(backup, 'nginx', 'sites-available', 'site'))).toBe(true);
     });
 
-    test('skips the backup when there is no data folder yet', async () => {
-        const report = await sync();
-        expect(report.backupPath).toBeNull();
+    test('keeps every earlier backup', async () => {
+        await write(host('mine', 'json'), '[]');
+        for (let i = 0; i < 3; i++) await sync();
+        expect((await fs.readdir(backupRoot)).filter(n => n.startsWith('sync_backup_'))).toHaveLength(3);
     });
 });

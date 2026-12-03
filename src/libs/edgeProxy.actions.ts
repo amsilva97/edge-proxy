@@ -1,5 +1,4 @@
 'use server';
-import * as NginxActions from './nginx.actions';
 import path from "path";
 import fs from 'fs/promises';
 import bcrypt from 'bcryptjs';
@@ -10,9 +9,9 @@ import { BuildNginxConfig, BuildOptions, DEFAULT_CERT_EXT, FindUsedDirectiveValu
 import { SyncDataFromNginxAsync } from "./edgeSync";
 import { buildLoadbalancerBase, buildProxyBase, buildRedirectBase, buildStaticBase, stripScheme } from "./quickBuilders";
 import { checkSession } from "./auth.actions";
+import { DATA_BACKUP_ROOT, DATA_ROOT } from "./appPaths";
+import { applyNginxChangesAsync } from "./nginxApply";
 
-const DATA_ROOT = 'data';
-const DATA_BACKUP_ROOT = 'data-backups';
 
 namespace DataPaths {
     const Root = DATA_ROOT;
@@ -117,7 +116,7 @@ export async function DeleteHttpHostAsync(httpHostName: string): Promise<void> {
     await removeIfExists(path.join(NginxPaths.HttpHostsAvailable, httpHostName + DISABLED_SITE_SUFFIX));
     await removeIfExists(path.join(DataPaths.HttpHosts, `${httpHostName}.json`));
     await removeIfExists(path.join(DataPaths.HttpHosts, `${httpHostName}.meta`));
-    await NginxActions.ReloadNginxAsync().catch(() => {});
+    await applyNginxChangesAsync();
 }
 
 /** Writes the host's config to sites-available/<name> (the copy nginx keeps whether or not it is enabled). */
@@ -140,7 +139,7 @@ export async function EnableHttpHostAsync(httpHostName: string): Promise<HttpHos
     await removeIfExists(enabledPath);
     await LinkFileAsync(path.resolve(availablePath), enabledPath);
     await SaveHttpHostMetaAsync(httpHostName, { isEnabled: true });
-    await NginxActions.ReloadNginxAsync().catch(() => {});
+    await applyNginxChangesAsync();
     return await GetHttpHostMetaAsync(httpHostName);
 }
 
@@ -150,7 +149,7 @@ export async function DisabledHttpHostAsync(httpHostName: string): Promise<HttpH
     await WriteAvailableHttpHostAsync(httpHostName);
     await removeIfExists(path.join(NginxPaths.HttpHosts, httpHostName));
     await SaveHttpHostMetaAsync(httpHostName, { isEnabled: false });
-    await NginxActions.ReloadNginxAsync().catch(() => {});
+    await applyNginxChangesAsync();
     return await GetHttpHostMetaAsync(httpHostName);
 }
 
@@ -328,7 +327,7 @@ export async function SaveSslCertKeyAsync(sslCertKeyName: string, sslCertKey: Ss
     // keep the nginx copy current: ssl/ when enabled, ssl-disabled/ otherwise (new certs start disabled)
     if ((await TryGetSslCertKeyMetaAsync(sslCertKeyName)).isEnabled) {
         await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeys, NginxPaths.SslCertKeysDisabled);
-        await NginxActions.ReloadNginxAsync().catch(() => {});
+        await applyNginxChangesAsync();
     } else {
         await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeysDisabled, NginxPaths.SslCertKeys);
     }
@@ -341,7 +340,7 @@ export async function DeleteSslCertKeyAsync(sslCertKeyName: string): Promise<voi
     }
     await removeIfExists(path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.json`));
     await removeIfExists(path.join(DataPaths.SslCertKeys, `${sslCertKeyName}.meta`));
-    await NginxActions.ReloadNginxAsync().catch(() => {});
+    await applyNginxChangesAsync();
 }
 
 /** [cert, key] paths of a certificate inside the given ssl folder. */
@@ -365,14 +364,14 @@ async function PlaceSslCertKeyAsync(sslCertKeyName: string, dir: string, otherDi
 export async function EnableSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
     await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeys, NginxPaths.SslCertKeysDisabled);
     await SaveSslCertKeyMetaAsync(sslCertKeyName, { isEnabled: true });
-    await NginxActions.ReloadNginxAsync();
+    await applyNginxChangesAsync();
 }
 
 /** Moves the cert and key to ssl-disabled/, so nginx stops loading them but still holds them. */
 export async function DisabledSslCertKeyAsync(sslCertKeyName: string): Promise<void> {
     await PlaceSslCertKeyAsync(sslCertKeyName, NginxPaths.SslCertKeysDisabled, NginxPaths.SslCertKeys);
     await SaveSslCertKeyMetaAsync(sslCertKeyName, { isEnabled: false });
-    await NginxActions.ReloadNginxAsync();
+    await applyNginxChangesAsync();
 }
 
 export async function GetSslCertKeyMetaAsync(sslCertKeyName: string): Promise<SslCertKeyMeta> {
@@ -450,7 +449,7 @@ export async function SaveSnippetAsync(snippetName: string, snippet: Snippet): P
     await fs.writeFile(snippetPath, JSON.stringify(snippet, null, 2));
     await fs.writeFile(nSnippetPath, nginxConfig);
     await SaveSnippetMetaAsync(snippetName, { label: snippetName });
-    await NginxActions.ReloadNginxAsync();
+    await applyNginxChangesAsync();
 }
 
 export async function DeleteSnippetAsync(snippetName: string): Promise<void> {
@@ -458,6 +457,7 @@ export async function DeleteSnippetAsync(snippetName: string): Promise<void> {
     await removeIfExists(path.join(DataPaths.Snippets, `${snippetName}.json`));
     await removeIfExists(path.join(DataPaths.Snippets, `${snippetName}.meta`));
     await removeIfExists(path.join(NginxPaths.Snippets, snippetName));
+    await applyNginxChangesAsync();
 }
 
 export async function GetSnippetMetaAsync(snippetName: string): Promise<SnippetMeta> {
@@ -566,7 +566,7 @@ async function WriteRoleHtpasswdAsync(role: Role, roleMap: Map<string, Role>): P
         .map(r => `${r.name}:${r.pass}`);
 
     await fs.writeFile(nRolePath, lines.join('\n') + '\n');
-    await NginxActions.ReloadNginxAsync();
+    await applyNginxChangesAsync();
 }
 
 export async function SetRolePasswordAsync(role: Role, password: string): Promise<void> {

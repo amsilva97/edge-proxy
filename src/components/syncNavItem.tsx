@@ -55,8 +55,8 @@ function SyncResult({ report }: { report: SyncReport }) {
                     </ul>
                 </div>
             )}
-            {report.backupPath && (
-                <span className="text-xs text-zinc-500">Previous data saved to {report.backupPath}</span>
+            {report.backupName && (
+                <span className="text-xs text-zinc-500">Backed up first as {report.backupName} (Settings → Backups)</span>
             )}
         </div>
     );
@@ -102,7 +102,7 @@ export default function SyncNavItem() {
                             Reads sites-available, sites-enabled, ssl, ssl-disabled, snippets and roles in the nginx
                             folder and rebuilds the app&apos;s records to match: records nginx no longer has are removed,
                             and each host gets the quick type (Proxy, Redirect, …) that reproduces it, or Advanced.
-                            nginx itself is not changed. The current data folder is backed up first.
+                            nginx itself is not changed. A sync_backup of the nginx and data folders is made first.
                         </p>
                         <div className="flex justify-end gap-2">
                             <Button variant="outline" onClick={close} disabled={isRunning}>Cancel</Button>

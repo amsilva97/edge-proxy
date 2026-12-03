@@ -42,7 +42,7 @@ const nav: (NavLink | NavGroup | NavDivider)[] = [
     { label: "Roles", href: "/roles", icon: Users },
 ];
 
-const APP_CONFIG_HREF = "/app-config";
+const SETTINGS_HREF = "/settings";
 
 const EXPANDED_W = 200;
 const COLLAPSED_W = 52;
@@ -134,13 +134,13 @@ export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boo
             {/* spacer */}
             <div className="flex-1" />
 
-            {/* footer: app config, import, sync, log out, collapse — one row, stacked when collapsed */}
+            {/* footer: settings, import, sync, log out, collapse — one row, stacked when collapsed */}
             <div className={`px-2 pb-3 pt-2 shrink-0 flex gap-1 border-t border-zinc-200 ${collapsed ? "flex-col items-center" : "flex-row items-center justify-between"}`}>
                 <Link
-                    href={APP_CONFIG_HREF}
-                    title="App Config"
-                    aria-label="App Config"
-                    className={`${FOOTER_BTN} ${isActive(pathname, APP_CONFIG_HREF) ? "bg-brand/10 text-brand" : FOOTER_IDLE}`}
+                    href={SETTINGS_HREF}
+                    title="Settings"
+                    aria-label="Settings"
+                    className={`${FOOTER_BTN} ${isActive(pathname, SETTINGS_HREF) ? "bg-brand/10 text-brand" : FOOTER_IDLE}`}
                 >
                     <Settings {...FOOTER_ICON} />
                 </Link>

@@ -4,6 +4,7 @@ import { HttpHostMeta, HttpProxyType, Role, SnippetMeta, SslCertKeyMeta, SyncRep
 import { EdgeBlockData, EdgePrimitive } from './edgeDirective';
 import { CERT_EXTS, FindUsedDirectiveValues, GetNginxDirs, KEY_EXT, NginxDirs, ParseNginxConfig } from './nginxConfig';
 import { detectQuickHost } from './quickDetect';
+import { createBackupAsync } from './backups';
 
 /**
  * Rebuilds the app's data folder from what is actually in the nginx folder.
@@ -12,18 +13,16 @@ import { detectQuickHost } from './quickDetect';
  * no longer has are removed (the app keeps disabled hosts in sites-available and disabled
  * certificates in ssl-disabled/, so nothing lives only in the data folder). Each host's quick
  * type is detected from its config. auth.json, session.txt and other app files are never touched.
+ * A sync_backup of the nginx and data folders is made first (see backups.ts).
  */
 export interface SyncOptions {
     nginxRoot: string;
     dataRoot: string;
     backupRoot: string;
     now?: Date;
-    keepBackups?: number;
 }
 
-const DEFAULT_KEEP_BACKUPS = 20;
 const PRIVATE_FILE_MODE = 0o600;
-const PRIVATE_DIR_MODE = 0o700;
 /** Editor and package-manager leftovers such as default.bak, home.bak-2026-11-02, site~ */
 const BACKUP_FILE = /(\.(bak|orig|old|save|swp|tmp|dpkg-[a-z]+|ucf-[a-z]+)([-.].*)?|~)$/i;
 /** "foo.disabled" in sites-available is the disabled site "foo". Other names (foo.conf) are kept as is so Enable writes the same file. */
@@ -348,31 +347,6 @@ async function syncRoles(dataDir: string, plans: Map<string, Role>, usage: Usage
 }
 //#endregion
 
-//#region backup
-function backupStamp(now: Date): string {
-    return now.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
-}
-
-/** Copies the data folder (which holds ssl keys and password hashes) into a private backup folder */
-async function backupData(options: SyncOptions): Promise<string | null> {
-    const hasData = await fs.stat(options.dataRoot).then(s => s.isDirectory(), () => false);
-    if (!hasData) return null;
-    await fs.mkdir(options.backupRoot, { recursive: true, mode: PRIVATE_DIR_MODE });
-    await fs.chmod(options.backupRoot, PRIVATE_DIR_MODE);
-    const base = path.join(options.backupRoot, `sync-${backupStamp(options.now ?? new Date())}`);
-    let dest = base;
-    for (let i = 1; await fs.access(dest).then(() => true, () => false); i++) dest = `${base}-${i}`;
-    await fs.cp(options.dataRoot, dest, { recursive: true });
-    await fs.chmod(dest, PRIVATE_DIR_MODE);
-
-    const keep = options.keepBackups ?? DEFAULT_KEEP_BACKUPS;
-    const backups = (await readDirSafe(options.backupRoot)).filter(f => f.startsWith('sync-'));
-    for (const old of backups.slice(0, Math.max(0, backups.length - keep))) {
-        await fs.rm(path.join(options.backupRoot, old), { recursive: true, force: true });
-    }
-    return dest;
-}
-//#endregion
 
 export async function SyncDataFromNginxAsync(options: SyncOptions): Promise<SyncReport> {
     const dirs = GetNginxDirs(options.nginxRoot);
@@ -384,7 +358,7 @@ export async function SyncDataFromNginxAsync(options: SyncOptions): Promise<Sync
     };
     const warnings: string[] = [];
     const report: SyncReport = {
-        hosts: newSection(), ssls: newSection(), snippets: newSection(), roles: newSection(), warnings, backupPath: null,
+        hosts: newSection(), ssls: newSection(), snippets: newSection(), roles: newSection(), warnings, backupName: null,
     };
 
     // read and plan everything first, so a problem reading nginx stops the sync before anything is written
@@ -399,7 +373,7 @@ export async function SyncDataFromNginxAsync(options: SyncOptions): Promise<Sync
     const usage = collectUsage(new Map([...hostPlans].map(([name, h]) => [name, h.blocks])), known, warnings);
     if (hostPlans.size === 0) warnings.push('No sites were found in sites-enabled or sites-available');
 
-    report.backupPath = await backupData(options);
+    report.backupName = await createBackupAsync(options, 'sync', options.now);
     await syncHosts(data.hosts, hostPlans, usage, report.hosts, warnings);
     await syncSsls(data.ssl, sslSources, usage, report.ssls, warnings);
     await syncSnippets(data.snippets, snippetSources, usage, options.nginxRoot, knownSsls, report.snippets, warnings);
