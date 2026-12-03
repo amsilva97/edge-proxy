@@ -44,3 +44,8 @@ export async function listRoles(): Promise<string[]> {
     const roles = await EdgeProxy.GetRoleListAsync();
     return roles.map(r => r.name);
 }
+
+export async function listSnippets(): Promise<string[]> {
+    const snippets = await EdgeProxy.GetSnippetMetaListAsync();
+    return snippets.map(s => s.label);
+}

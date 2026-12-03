@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { listProxies, deleteProxy, proxyExists, createProxy, enableProxy, disableProxy } from './scripts';
 import { HttpHostMeta, HttpProxyType } from '@/types/types';
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
+import { loadDefaultPairs } from '../_shared/defaultServer';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -13,7 +15,7 @@ import Dialog from '@/components/dialog';
 import { Pencil, Trash2 } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
 
-function NewProxyDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function NewAdvancedConfigDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
     const [name, setName] = useState('');
     const [error, setError] = useState('');
     const inputRef = useRef<HTMLInputElement>(null);
@@ -31,7 +33,7 @@ function NewProxyDialog({ open, onClose }: { open: boolean; onClose: () => void 
         const slug = name.trim();
         if (!slug) return;
         if (await proxyExists(slug)) {
-            setError('A proxy with that name already exists');
+            setError('A config with that name already exists');
             return;
         }
         await createProxy(slug);
@@ -43,7 +45,7 @@ function NewProxyDialog({ open, onClose }: { open: boolean; onClose: () => void 
     }
 
     return (
-        <Dialog open={open} title="New Proxy" onCancel={onClose}>
+        <Dialog open={open} title="New Advanced Config" onCancel={onClose}>
             <div className="flex flex-col gap-4">
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">Name</span>
@@ -53,7 +55,7 @@ function NewProxyDialog({ open, onClose }: { open: boolean; onClose: () => void 
                         value={name}
                         onChange={e => { setName(e.target.value); setError(''); }}
                         onKeyDown={onKeyDown}
-                        placeholder="proxy-name"
+                        placeholder="config-name"
                     />
                     {error && <span className="text-xs text-red-500">{error}</span>}
                 </label>
@@ -66,16 +68,17 @@ function NewProxyDialog({ open, onClose }: { open: boolean; onClose: () => void 
     );
 }
 
-export default function ProxiesPage() {
+export default function AdvancedConfigsPage() {
     const [proxies, setProxies] = useState<HttpHostMeta[] | null>(null);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
     const [creating, setCreating] = useState(false);
     const [deletingProxy, setDeletingProxy] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
     const router = useRouter();
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
 
     useEffect(() => {
-        listProxies().then(setProxies);
+        listProxies().then(list => { setProxies(list); loadDefaultPairs(list.map(h => h.label), setDefaults); });
     }, []);
 
     async function handleToggle(label: string, next: boolean) {
@@ -97,11 +100,11 @@ export default function ProxiesPage() {
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">
 
-            <Toolbar title="Proxies">
-                <Button variant="solid" onClick={() => setCreating(true)}>New Proxy</Button>
+            <Toolbar title="Advanced">
+                <Button variant="solid" onClick={() => setCreating(true)}>New Advanced Config</Button>
             </Toolbar>
 
-            <NewProxyDialog open={creating} onClose={() => setCreating(false)} />
+            <NewAdvancedConfigDialog open={creating} onClose={() => setCreating(false)} />
 
             <div className="flex-1 overflow-auto p-5">
                 {proxies === null ? (
@@ -110,8 +113,8 @@ export default function ProxiesPage() {
                     </div>
                 ) : proxies.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-48 gap-2">
-                        <span className="text-sm text-zinc-500">No proxies yet.</span>
-                        <Button variant="solid" onClick={() => setCreating(true)}>New Proxy</Button>
+                        <span className="text-sm text-zinc-500">No advanced configs yet.</span>
+                        <Button variant="solid" onClick={() => setCreating(true)}>New Advanced Config</Button>
                     </div>
                 ) : (
                     <Table
@@ -128,7 +131,7 @@ export default function ProxiesPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' }
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> }
                         ]}
                         data={proxies}
                         rowKey={row => row.label}

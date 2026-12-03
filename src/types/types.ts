@@ -31,6 +31,25 @@ export type SslCertKeyMeta = {
     label: string;
     isEnabled: boolean;
     attachedTo: string[];
+    /** Certificate file extension in nginx/ssl; missing means the app default (.cert) */
+    certExt?: string;
+}
+
+export type SyncSection = {
+    added: string[];
+    changed: string[];
+    removed: string[];
+    total: number;
+}
+
+export type SyncReport = {
+    hosts: SyncSection;
+    ssls: SyncSection;
+    snippets: SyncSection;
+    roles: SyncSection;
+    warnings: string[];
+    /** The sync_backup made before Sync changed anything (Settings → Backups) */
+    backupName: string | null;
 }
 
 export type Snippet = EdgeBlockData[];

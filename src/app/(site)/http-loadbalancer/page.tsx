@@ -5,9 +5,19 @@ import { HttpHostMeta } from '@/types/types';
 import {
     listLoadbalancers, loadbalancerExists, saveLoadbalancer,
     deleteLoadbalancer, enableLoadbalancer, disableLoadbalancer,
-    listSslCerts, listRoles,
+    listSslCerts, listRoles, listSnippets,
 } from './scripts';
+import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
+import HttpsRedirectField from '@/components/httpsRedirectField';
+
+import AdvancedToggle from '@/components/advancedToggle';
+import AdvancedSettings from '@/components/advancedSettings';
+import { PROXY_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
+import SendAuthHeaderField from '@/components/sendAuthHeaderField';
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
+import { loadDefaultPairs, findDefaultConflict, quickListenPairs, conflictMessage } from '../_shared/defaultServer';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -25,16 +35,20 @@ interface LBFormDialogProps {
     editMeta: HttpHostMeta | null;
     sslOptions: string[];
     roleOptions: string[];
+    snippetOptions: string[];
 }
 
-function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions }: LBFormDialogProps) {
+function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions, snippetOptions }: LBFormDialogProps) {
     const [name, setName] = useState('');
     const [source, setSource] = useState('');
     const [servers, setServers] = useState<string[]>([]);
     const [serverInput, setServerInput] = useState('');
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
+    const [flags, setFlags] = useState<QuickOptionFlags>(DEFAULT_QUICK_FLAGS);
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const [error, setError] = useState('');
+    const [saveError, setSaveError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
     const sourceRef = useRef<HTMLInputElement>(null);
@@ -44,6 +58,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
     useEffect(() => {
         if (!open) return;
         setError('');
+        setSaveError('');
         setBusy(false);
         setServerInput('');
         if (editMeta) {
@@ -51,6 +66,11 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setServers(editMeta.quickSetup?.servers ? editMeta.quickSetup.servers.split(',').filter(Boolean) : []);
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
+            setFlags(DEFAULT_QUICK_FLAGS);
+            setShowAdvanced(false);
+            readQuickOptions(editMeta.label)
+                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(PROXY_FIELDS, read, true)); })
+                .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -58,6 +78,8 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setServers([]);
             setSsl('');
             setAccessRole('');
+            setFlags(DEFAULT_QUICK_FLAGS);
+            setShowAdvanced(false);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -83,12 +105,20 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
             setBusy(false);
             return;
         }
-        const meta = await saveLoadbalancer(slug, source.trim(), servers, ssl.trim() || null, accessRole.trim() || null);
+        const role = accessRole.trim() || null;
+        const sslName = ssl.trim() || null;
+        if (flags.defaultServer) {
+            const conflict = await findDefaultConflict(slug, quickListenPairs(!!sslName));
+            if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
+        }
+        const saved = await saveLoadbalancer(slug, source.trim(), servers, sslName, role);
+        const meta = await applyQuickOptions(slug, saved, { ...flags, ssl: sslName, accessRole: role });
         onSaved(meta);
         setBusy(false);
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && servers.length > 0;
+    const tlsError = hasAdvancedErrors(PROXY_FIELDS, flags, !!ssl);
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && servers.length > 0;
 
     return (
         <Dialog open={open} title={isEdit ? `Edit '${editMeta!.label}'` : 'New Load Balancer'} onCancel={onClose}>
@@ -155,6 +185,7 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
                         {sslOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                     </select>
                 </label>
+                {ssl && <HttpsRedirectField checked={flags.httpsRedirect} onChange={v => setFlags(f => ({ ...f, httpsRedirect: v }))} />}
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
                         Access Role{' '}
@@ -165,8 +196,14 @@ function LBFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOption
                         {roleOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                     </select>
                 </label>
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {accessRole && <SendAuthHeaderField checked={flags.sendAuthHeader} onChange={v => setFlags(f => ({ ...f, sendAuthHeader: v }))} />}
+                {showAdvanced && (
+                    <AdvancedSettings fields={PROXY_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} snippetOptions={snippetOptions} />
+                )}
+                {saveError && <span className="text-xs text-red-500">{saveError}</span>}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>
@@ -180,18 +217,22 @@ export default function HttpLoadbalancerPage() {
     const [lbs, setLbs] = useState<HttpHostMeta[] | null>(null);
     const [sslOptions, setSslOptions] = useState<string[]>([]);
     const [roleOptions, setRoleOptions] = useState<string[]>([]);
+    const [snippetOptions, setSnippetOptions] = useState<string[]>([]);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
     const [formOpen, setFormOpen] = useState(false);
     const [editingLb, setEditingLb] = useState<string | null>(null);
     const [deletingLb, setDeletingLb] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
 
-    function refresh() { listLoadbalancers().then(setLbs); }
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
+
+    function refresh() { listLoadbalancers().then(list => { setLbs(list); loadDefaultPairs(list.map(h => h.label), setDefaults); }); }
 
     useEffect(() => {
         refresh();
         listSslCerts().then(setSslOptions);
         listRoles().then(setRoleOptions);
+        listSnippets().then(setSnippetOptions);
     }, []);
 
     async function handleToggle(label: string, next: boolean) {
@@ -212,6 +253,7 @@ export default function HttpLoadbalancerPage() {
 
     function openCreate() { setEditingLb(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingLb(label); setFormOpen(true); }
+    useEditFromQuery(lbs !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">
@@ -224,6 +266,7 @@ export default function HttpLoadbalancerPage() {
                 onClose={() => setFormOpen(false)}
                 onSaved={meta => {
                     setFormOpen(false);
+                    loadDefaultPairs([meta.label], setDefaults);
                     setLbs(prev => {
                         if (!prev) return [meta];
                         const idx = prev.findIndex(lb => lb.label === meta.label);
@@ -233,6 +276,7 @@ export default function HttpLoadbalancerPage() {
                 editMeta={lbs?.find(lb => lb.label === editingLb) ?? null}
                 sslOptions={sslOptions}
                 roleOptions={roleOptions}
+                snippetOptions={snippetOptions}
             />
 
             <div className="flex-1 overflow-auto p-5">
@@ -258,7 +302,7 @@ export default function HttpLoadbalancerPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' },
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> },
                             {
                                 key: 'quickSetup.source',
                                 label: 'Source',

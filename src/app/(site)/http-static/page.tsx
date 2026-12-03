@@ -5,9 +5,19 @@ import { HttpHostMeta } from '@/types/types';
 import {
     listHttpStatics, staticExists, saveHttpStatic,
     deleteHttpStatic, enableHttpStatic, disableHttpStatic,
-    listSslCerts, listRoles,
+    listSslCerts, listRoles, listSnippets,
 } from './scripts';
+import { applyQuickOptions, readQuickOptions, staticFlags, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
+import AdvancedToggle from '@/components/advancedToggle';
+import AdvancedSettings from '@/components/advancedSettings';
+import { STATIC_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
+import { findDefaultConflict, quickListenPairs, conflictMessage } from '../_shared/defaultServer';
+
+import HttpsRedirectField from '@/components/httpsRedirectField';
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
+import { loadDefaultPairs } from '../_shared/defaultServer';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -25,15 +35,19 @@ interface StaticFormDialogProps {
     editMeta: HttpHostMeta | null;
     sslOptions: string[];
     roleOptions: string[];
+    snippetOptions: string[];
 }
 
-function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions }: StaticFormDialogProps) {
+function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOptions, snippetOptions }: StaticFormDialogProps) {
     const [name, setName] = useState('');
     const [source, setSource] = useState('');
     const [pathToFile, setPathToFile] = useState('');
     const [isSpa, setIsSpa] = useState(false);
     const [ssl, setSsl] = useState('');
     const [accessRole, setAccessRole] = useState('');
+    const [flags, setFlags] = useState<QuickOptionFlags>(DEFAULT_QUICK_FLAGS);
+    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [saveError, setSaveError] = useState('');
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
@@ -43,6 +57,9 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
     useEffect(() => {
         if (!open) return;
         setError('');
+        setSaveError('');
+        setFlags(DEFAULT_QUICK_FLAGS);
+        setShowAdvanced(false);
         setBusy(false);
         if (editMeta) {
             setSource(editMeta.quickSetup?.source ?? '');
@@ -50,6 +67,9 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setIsSpa(editMeta.quickSetup?.isSpa === 'true');
             setSsl(editMeta.quickSetup?.ssl ?? '');
             setAccessRole(editMeta.quickSetup?.accessRole ?? '');
+            readQuickOptions(editMeta.label)
+                .then(read => { setFlags(read); setShowAdvanced(hasAdvanced(STATIC_FIELDS, read, true)); })
+                .catch(() => setFlags(DEFAULT_QUICK_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
@@ -71,7 +91,15 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
             setBusy(false);
             return;
         }
-        const meta = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, ssl.trim() || null, accessRole.trim() || null);
+        const sslName = ssl.trim() || null;
+        const role = accessRole.trim() || null;
+        if (flags.defaultServer) {
+            const conflict = await findDefaultConflict(slug, quickListenPairs(!!sslName));
+            if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
+        }
+        const saved = await saveHttpStatic(slug, source.trim(), pathToFile.trim(), isSpa, sslName, role);
+        // staticFlags is the same rule Sync uses to recognise a Static host
+        const meta = await applyQuickOptions(slug, saved, { ...staticFlags(flags), ssl: sslName, accessRole: role });
         onSaved(meta);
         setBusy(false);
     }
@@ -80,7 +108,8 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
         if (e.key === 'Enter') submit();
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && !!pathToFile.trim();
+    const tlsError = hasAdvancedErrors(STATIC_FIELDS, flags, !!ssl);
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!pathToFile.trim();
 
     return (
         <Dialog open={open} title={isEdit ? `Edit '${editMeta!.label}'` : 'New Static Host'} onCancel={onClose}>
@@ -139,6 +168,7 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                         ))}
                     </select>
                 </label>
+                {ssl && <HttpsRedirectField checked={flags.httpsRedirect} onChange={v => setFlags(f => ({ ...f, httpsRedirect: v }))} />}
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
                         Access Role{' '}
@@ -151,8 +181,13 @@ function StaticFormDialog({ open, onClose, onSaved, editMeta, sslOptions, roleOp
                         ))}
                     </select>
                 </label>
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {showAdvanced && (
+                    <AdvancedSettings fields={STATIC_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} snippetOptions={snippetOptions} />
+                )}
+                {saveError && <span className="text-xs text-red-500">{saveError}</span>}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>
@@ -166,18 +201,22 @@ export default function HttpStaticPage() {
     const [statics, setStatics] = useState<HttpHostMeta[] | null>(null);
     const [sslOptions, setSslOptions] = useState<string[]>([]);
     const [roleOptions, setRoleOptions] = useState<string[]>([]);
+    const [snippetOptions, setSnippetOptions] = useState<string[]>([]);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
     const [formOpen, setFormOpen] = useState(false);
     const [editingStatic, setEditingStatic] = useState<string | null>(null);
     const [deletingStatic, setDeletingStatic] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
 
-    function refresh() { listHttpStatics().then(setStatics); }
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
+
+    function refresh() { listHttpStatics().then(list => { setStatics(list); loadDefaultPairs(list.map(h => h.label), setDefaults); }); }
 
     useEffect(() => {
         refresh();
         listSslCerts().then(setSslOptions);
         listRoles().then(setRoleOptions);
+        listSnippets().then(setSnippetOptions);
     }, []);
 
     async function handleToggle(label: string, next: boolean) {
@@ -198,6 +237,7 @@ export default function HttpStaticPage() {
 
     function openCreate() { setEditingStatic(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingStatic(label); setFormOpen(true); }
+    useEditFromQuery(statics !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">
@@ -210,6 +250,7 @@ export default function HttpStaticPage() {
                 onClose={() => setFormOpen(false)}
                 onSaved={meta => {
                     setFormOpen(false);
+                    loadDefaultPairs([meta.label], setDefaults);
                     setStatics(prev => {
                         if (!prev) return [meta];
                         const idx = prev.findIndex(s => s.label === meta.label);
@@ -219,6 +260,7 @@ export default function HttpStaticPage() {
                 editMeta={statics?.find(s => s.label === editingStatic) ?? null}
                 sslOptions={sslOptions}
                 roleOptions={roleOptions}
+                snippetOptions={snippetOptions}
             />
 
             <div className="flex-1 overflow-auto p-5">
@@ -244,7 +286,7 @@ export default function HttpStaticPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' },
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> },
                             {
                                 key: 'quickSetup.source',
                                 label: 'Source',

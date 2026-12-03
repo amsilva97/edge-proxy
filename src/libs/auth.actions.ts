@@ -36,11 +36,16 @@ export async function login(username: string, password: string): Promise<boolean
     return bcrypt.compare(password, record.passwordHash);
 }
 
-export async function registerAdmin(username: string, password: string): Promise<void> {
-    const passwordHash = await bcrypt.hash(password, 12);
-    const record: AuthRecord = { username, passwordHash };
+const PASSWORD_HASH_ROUNDS = 12;
+
+async function writeAuthRecord(record: AuthRecord): Promise<void> {
     await fs.mkdir(path.dirname(AUTH_FILE), { recursive: true });
-    await fs.writeFile(AUTH_FILE, JSON.stringify(record, null, 2));
+    await fs.writeFile(AUTH_FILE, JSON.stringify(record, null, 2), { mode: 0o600 });
+}
+
+export async function registerAdmin(username: string, password: string): Promise<void> {
+    const passwordHash = await bcrypt.hash(password, PASSWORD_HASH_ROUNDS);
+    await writeAuthRecord({ username, passwordHash });
 }
 
 export async function createSession(): Promise<string> {
@@ -109,4 +114,33 @@ export async function submitSetup(username: string, password: string): Promise<{
     }
 
     redirect('/http-hosts');
+}
+
+/** The signed-in admin's username, for the Settings page. */
+export async function getAdminUsername(): Promise<string | null> {
+    if (!(await checkSession())) return null;
+    return (await readAuthRecord())?.username ?? null;
+}
+
+/**
+ * Changes the admin's username and/or password. The current password is required; an empty new
+ * password keeps the current one. The session stays signed in.
+ */
+export async function changeCredentials(currentPassword: string, newUsername: string, newPassword: string): Promise<{ error: string } | null> {
+    if (!(await checkSession())) return { error: 'Not signed in.' };
+    const record = await readAuthRecord();
+    if (!record) return { error: 'No admin account exists.' };
+    if (!(await bcrypt.compare(currentPassword, record.passwordHash))) return { error: 'Current password is wrong.' };
+
+    const username = newUsername.trim();
+    if (!username) return { error: "Username can't be empty." };
+    if (username === record.username && !newPassword) return { error: 'Nothing to change.' };
+
+    try {
+        const passwordHash = newPassword ? await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS) : record.passwordHash;
+        await writeAuthRecord({ username, passwordHash });
+    } catch {
+        return { error: 'Failed to save the account. Please try again.' };
+    }
+    return null;
 }

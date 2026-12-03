@@ -46,3 +46,8 @@ export async function listSslCerts(): Promise<string[]> {
     const certs = await EdgeProxy.GetSslCertKeyListAsync();
     return certs.filter(c => c.isEnabled).map(c => c.label);
 }
+
+export async function listSnippets(): Promise<string[]> {
+    const snippets = await EdgeProxy.GetSnippetMetaListAsync();
+    return snippets.map(s => s.label);
+}

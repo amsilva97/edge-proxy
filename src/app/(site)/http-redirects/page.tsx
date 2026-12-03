@@ -4,9 +4,24 @@ import { useEffect, useRef, useState } from 'react';
 import { HttpHostMeta } from '@/types/types';
 import {
     listHttpRedirects, redirectExists, saveHttpRedirect,
-    deleteHttpRedirect, enableHttpRedirect, disableHttpRedirect,
+    deleteHttpRedirect, enableHttpRedirect, disableHttpRedirect, listSslCerts,
 } from './scripts';
+import {
+    applyRedirectOptions, readRedirectOptions, statusCode, statusLabel,
+    DEFAULT_REDIRECT_FLAGS, RedirectFlags, ReadRedirect,
+} from '../_shared/redirectOptions';
+import SchemeUrlInput from '@/components/ui/schemeUrlInput';
+import ToggleField from '@/components/ui/toggleField';
+import HttpsRedirectField from '@/components/httpsRedirectField';
+import AdvancedToggle from '@/components/advancedToggle';
+import AdvancedSettings from '@/components/advancedSettings';
+import { REDIRECT_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
+
+import { findDefaultConflict, quickListenPairs, conflictMessage, loadDefaultPairs } from '../_shared/defaultServer';
+
 import Toggle from '@/components/ui/toggle';
+import HostNameCell from '@/components/hostNameCell';
 import Toolbar from '@/components/toolbar';
 import Button from '@/components/ui/button';
 import Input from '@/components/ui/input';
@@ -15,38 +30,63 @@ import Dialog from '@/components/dialog';
 import { Pencil, Trash2 } from 'lucide-react';
 import RowMenu from '@/components/ui/row-menu';
 
+const selectCls = 'h-9 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50 disabled:cursor-not-allowed';
+
 interface RedirectFormDialogProps {
     open: boolean;
     onClose: () => void;
     onSaved: (meta: HttpHostMeta) => void;
     editMeta: HttpHostMeta | null;
+    sslOptions: string[];
 }
 
-function RedirectFormDialog({ open, onClose, onSaved, editMeta }: RedirectFormDialogProps) {
+function RedirectFormDialog({ open, onClose, onSaved, editMeta, sslOptions }: RedirectFormDialogProps) {
     const [name, setName] = useState('');
     const [source, setSource] = useState('');
     const [destination, setDestination] = useState('');
-    const [isPermanent, setIsPermanent] = useState(false);
+    const [ssl, setSsl] = useState('');
+    const [flags, setFlags] = useState<RedirectFlags>(DEFAULT_REDIRECT_FLAGS);
     const [error, setError] = useState('');
+    const [saveError, setSaveError] = useState('');
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const [busy, setBusy] = useState(false);
     const nameRef = useRef<HTMLInputElement>(null);
     const sourceRef = useRef<HTMLInputElement>(null);
     const isEdit = editMeta !== null;
 
+    function setFlag<K extends keyof RedirectFlags>(key: K, value: RedirectFlags[K]) {
+        setFlags(f => ({ ...f, [key]: value }));
+    }
+
     useEffect(() => {
         if (!open) return;
         setError('');
+        setSaveError('');
+        setShowAdvanced(false);
         setBusy(false);
+        setFlags(DEFAULT_REDIRECT_FLAGS);
+        setSsl('');
         if (editMeta) {
             setSource(editMeta.quickSetup?.source ?? '');
             setDestination(editMeta.quickSetup?.destination ?? '');
-            setIsPermanent(editMeta.quickSetup?.isPermanent !== 'false');
+            readRedirectOptions(editMeta.label)
+                .then(read => {
+                    if (!read) return;
+                    setDestination(read.destination);
+                    setSsl(read.ssl ?? '');
+                    setFlags({
+                        scheme: read.scheme, httpsRedirect: read.httpsRedirect, keepPath: read.keepPath,
+                        isPermanent: read.isPermanent, keepMethod: read.keepMethod,
+                        defaultServer: read.defaultServer, tls: read.tls,
+                    });
+                    setShowAdvanced(hasAdvanced(REDIRECT_FIELDS, read, true));
+                })
+                .catch(() => setFlags(DEFAULT_REDIRECT_FLAGS));
             setTimeout(() => sourceRef.current?.focus(), 50);
         } else {
             setName('');
             setSource('');
             setDestination('');
-            setIsPermanent(false);
             setTimeout(() => nameRef.current?.focus(), 50);
         }
     }, [open, editMeta]);
@@ -60,7 +100,13 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta }: RedirectFormDi
             setBusy(false);
             return;
         }
-        const meta = await saveHttpRedirect(slug, source.trim(), destination.trim(), isPermanent);
+        const options = { ...flags, source: source.trim(), destination: destination.trim(), ssl: ssl.trim() || null };
+        if (flags.defaultServer) {
+            const conflict = await findDefaultConflict(slug, quickListenPairs(!!options.ssl, flags.httpsRedirect));
+            if (conflict) { setSaveError(conflictMessage(conflict)); setBusy(false); return; }
+        }
+        const saved = await saveHttpRedirect(slug, options.source, options.destination, options.isPermanent);
+        const meta = await applyRedirectOptions(slug, saved, options);
         onSaved(meta);
         setBusy(false);
     }
@@ -69,7 +115,9 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta }: RedirectFormDi
         if (e.key === 'Enter') submit();
     }
 
-    const canSubmit = !busy && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
+    const tlsError = hasAdvancedErrors(REDIRECT_FIELDS, flags, !!ssl);
+    const canSubmit = !busy && !tlsError && (isEdit || !!name.trim()) && !!source.trim() && !!destination.trim();
+    const code = statusCode(flags.isPermanent, flags.keepMethod);
 
     return (
         <Dialog open={open} title={isEdit ? `Edit '${editMeta!.label}'` : 'New Redirect'} onCancel={onClose}>
@@ -96,32 +144,72 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta }: RedirectFormDi
                         value={source}
                         onChange={e => setSource(e.target.value)}
                         onKeyDown={onKeyDown}
-                        placeholder="example.com"
+                        placeholder="old.example.com"
                     />
                 </label>
                 <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">Destination</span>
-                    <div className="flex items-stretch rounded-md border border-zinc-300 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/20 overflow-hidden">
-                        <span className="flex items-center bg-zinc-50 px-2.5 text-sm text-zinc-500 border-r border-zinc-300 select-none whitespace-nowrap">https://</span>
-                        <input
-                            type="text"
-                            value={destination}
-                            onChange={e => setDestination(e.target.value)}
-                            onKeyDown={onKeyDown}
-                            placeholder="new.example.com"
-                            className="flex-1 min-w-0 px-3 py-1.5 text-sm bg-white text-zinc-900 placeholder:text-zinc-400 outline-none"
-                        />
-                    </div>
+                    <SchemeUrlInput
+                        scheme={flags.scheme}
+                        onSchemeChange={v => setFlag('scheme', v)}
+                        value={destination}
+                        onChange={setDestination}
+                        onKeyDown={onKeyDown}
+                        placeholder="new.example.com"
+                    />
                 </label>
-                <label className="flex items-center justify-between gap-3">
+                <label className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-zinc-700">
-                        Permanent
-                        <span className="ml-1.5 text-zinc-400 font-normal text-xs">(301 vs 302)</span>
+                        SSL Certificate{' '}
+                        <span className="text-zinc-400 font-normal">(optional)</span>
                     </span>
-                    <Toggle checked={isPermanent} onChange={setIsPermanent} />
+                    <select value={ssl} onChange={e => setSsl(e.target.value)} className={selectCls}>
+                        <option value="">None (http only)</option>
+                        {sslOptions.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                    </select>
+                    <span className="text-xs text-zinc-500">
+                        Needed for visitors who arrive on https:// at the source, whatever the destination uses.
+                    </span>
                 </label>
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+                {ssl && (
+                    <HttpsRedirectField
+                        checked={flags.httpsRedirect}
+                        onChange={v => setFlag('httpsRedirect', v)}
+                        hint={flags.httpsRedirect
+                            ? 'Also answers http:// at the source and sends visitors straight to the destination.'
+                            : 'Only answers https:// at the source. Use this when another host already redirects all HTTP traffic.'}
+                    />
+                )}
+                <ToggleField
+                    label="Keep path"
+                    checked={flags.keepPath}
+                    onChange={v => setFlag('keepPath', v)}
+                    hint={flags.keepPath
+                        ? 'old.example.com/page?x=1 goes to the same path and query on the destination.'
+                        : 'Every page goes to the destination address as typed.'}
+                />
+                <ToggleField
+                    label="Permanent"
+                    checked={flags.isPermanent}
+                    onChange={v => setFlag('isPermanent', v)}
+                    hint="Browsers remember a permanent redirect and keep following it even after you change it."
+                />
+                <ToggleField
+                    label="Keep request method"
+                    checked={flags.keepMethod}
+                    onChange={v => setFlag('keepMethod', v)}
+                    hint="Uploads, form posts and API calls are re-sent as-is. Off lets browsers switch them to a plain page load."
+                />
+                <span className="text-xs text-zinc-500">Status code: <span className="font-medium text-zinc-700">{statusLabel(code)}</span></span>
+                {showAdvanced && (
+                    <AdvancedSettings fields={REDIRECT_FIELDS} values={flags} onChange={patch => { setFlags(f => ({ ...f, ...patch })); if ('defaultServer' in patch) setSaveError(''); }} hasSsl={!!ssl} />
+                )}
+                {saveError && <span className="text-xs text-red-500">{saveError}</span>}
+                <div className="flex items-center gap-2 pt-1">
+                    <AdvancedToggle open={showAdvanced} onToggle={() => setShowAdvanced(v => !v)} />
+                    <Button variant="outline" onClick={onClose} disabled={busy} className="ml-auto">Cancel</Button>
                     <Button variant="solid" onClick={submit} disabled={!canSubmit}>
                         {isEdit ? (busy ? 'Saving…' : 'Save') : (busy ? 'Creating…' : 'Create')}
                     </Button>
@@ -131,6 +219,15 @@ function RedirectFormDialog({ open, onClose, onSaved, editMeta }: RedirectFormDi
     );
 }
 
+type DetailsSetter = (update: (prev: Record<string, ReadRedirect | null>) => Record<string, ReadRedirect | null>) => void;
+
+/** Reads each redirect's real status, scheme and SSL from its saved config (quickSetup only knows 301/302). */
+function loadRedirectDetails(labels: string[], setDetails: DetailsSetter) {
+    labels.forEach(label => readRedirectOptions(label)
+        .then(read => setDetails(prev => ({ ...prev, [label]: read })))
+        .catch(() => setDetails(prev => ({ ...prev, [label]: null }))));
+}
+
 export default function HttpRedirectsPage() {
     const [redirects, setRedirects] = useState<HttpHostMeta[] | null>(null);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
@@ -138,10 +235,14 @@ export default function HttpRedirectsPage() {
     const [editingRedirect, setEditingRedirect] = useState<string | null>(null);
     const [deletingRedirect, setDeletingRedirect] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
+    const [sslOptions, setSslOptions] = useState<string[]>([]);
+    const [details, setDetails] = useState<Record<string, ReadRedirect | null>>({});
+    const [defaults, setDefaults] = useState<Record<string, string[]>>({});
 
-    function refresh() { listHttpRedirects().then(setRedirects); }
-
-    useEffect(() => { refresh(); }, []);
+    useEffect(() => {
+        listHttpRedirects().then(list => { setRedirects(list); loadRedirectDetails(list.map(r => r.label), setDetails); loadDefaultPairs(list.map(r => r.label), setDefaults); });
+        listSslCerts().then(setSslOptions);
+    }, []);
 
     async function handleToggle(label: string, next: boolean) {
         setToggling(prev => ({ ...prev, [label]: true }));
@@ -161,6 +262,7 @@ export default function HttpRedirectsPage() {
 
     function openCreate() { setEditingRedirect(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingRedirect(label); setFormOpen(true); }
+    useEditFromQuery(redirects !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">
@@ -173,6 +275,8 @@ export default function HttpRedirectsPage() {
                 onClose={() => setFormOpen(false)}
                 onSaved={meta => {
                     setFormOpen(false);
+                    loadRedirectDetails([meta.label], setDetails);
+                    loadDefaultPairs([meta.label], setDefaults);
                     setRedirects(prev => {
                         if (!prev) return [meta];
                         const idx = prev.findIndex(r => r.label === meta.label);
@@ -180,6 +284,7 @@ export default function HttpRedirectsPage() {
                     });
                 }}
                 editMeta={redirects?.find(r => r.label === editingRedirect) ?? null}
+                sslOptions={sslOptions}
             />
 
             <div className="flex-1 overflow-auto p-5">
@@ -205,7 +310,7 @@ export default function HttpRedirectsPage() {
                                     />
                                 ),
                             },
-                            { key: 'label', label: 'Name' },
+                            { key: 'label', label: 'Name', render: (_val, row) => <HostNameCell label={row.label} defaultPairs={defaults[row.label]} /> },
                             {
                                 key: 'quickSetup.source',
                                 label: 'Source',
@@ -214,12 +319,24 @@ export default function HttpRedirectsPage() {
                             {
                                 key: 'quickSetup.destination',
                                 label: 'Destination',
-                                render: (_val, row) => row.quickSetup?.destination ?? '',
+                                render: (_val, row) => {
+                                    const d = details[row.label];
+                                    return d ? `${d.scheme}://${d.destination}${d.keepPath ? ' (keeps path)' : ''}` : (row.quickSetup?.destination ?? '');
+                                },
+                            },
+                            {
+                                key: 'quickSetup.ssl',
+                                label: 'SSL',
+                                render: (_val, row) => details[row.label]?.ssl ?? '—',
                             },
                             {
                                 key: 'quickSetup.isPermanent',
                                 label: 'Type',
-                                render: (_val, row) => row.quickSetup?.isPermanent === 'false' ? '302 Temporary' : '301 Permanent',
+                                render: (_val, row) => {
+                                    const d = details[row.label];
+                                    if (d) return statusLabel(d.status);
+                                    return row.quickSetup?.isPermanent === 'false' ? '302 Temporary' : '301 Permanent';
+                                },
                             },
                         ]}
                         data={redirects}

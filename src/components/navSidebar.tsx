@@ -3,8 +3,12 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Network, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
+import { FileCode, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Layers, CornerDownRight, FolderOpen, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
 import { logout } from "@/libs/auth.actions";
+import SyncNavItem from "@/components/syncNavItem";
+import ImportButton from "@/components/importButton";
+import { FOOTER_BTN, FOOTER_ICON, FOOTER_IDLE } from "@/components/sidebarFooter";
+import { sidebarCookie } from "@/libs/sidebar";
 
 interface NavLink {
     label: string;
@@ -25,28 +29,30 @@ const nav: (NavLink | NavGroup | NavDivider)[] = [
     {
         group: 'Http',
         links: [
-            { label: "Hosts", href: "/http-hosts", icon: Network },
             { label: "Proxies", href: "/http-proxies", icon: ArrowRightLeft },
             { label: "Load Balancers", href: "/http-loadbalancer", icon: Layers },
             { label: "Redirects", href: "/http-redirects", icon: CornerDownRight },
             { label: "Static", href: "/http-static", icon: FolderOpen },
+            { label: "Advanced", href: "/http-hosts", icon: FileCode },
         ],
     },
     { divider: true },
     { label: "Snippets", href: "/snippets", icon: Scissors },
     { label: "SSLs", href: "/ssls", icon: ShieldCheck },
     { label: "Roles", href: "/roles", icon: Users },
-    { divider: true },
-    // { label: "Nginx", href: "/nginx", icon: Server },
-    { label: "Import", href: "/import", icon: Download },
-    { label: "App Config", href: "/app-config", icon: Settings },
 ];
+
+const SETTINGS_HREF = "/settings";
 
 const EXPANDED_W = 200;
 const COLLAPSED_W = 52;
 
+function isActive(pathname: string, href: string): boolean {
+    return pathname === href || pathname.startsWith(href + "/");
+}
+
 function NavItem({ href, label, icon: Icon, collapsed, pathname }: NavLink & { collapsed: boolean; pathname: string }) {
-    const active = pathname === href || pathname.startsWith(href + "/");
+    const active = isActive(pathname, href);
     return (
         <li>
             <Link
@@ -68,8 +74,13 @@ function NavItem({ href, label, icon: Icon, collapsed, pathname }: NavLink & { c
     );
 }
 
-export default function NavSidebar() {
-    const [collapsed, setCollapsed] = useState(false);
+export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boolean }) {
+    const [collapsed, setCollapsed] = useState(initialCollapsed);
+    const toggleCollapsed = () => {
+        const next = !collapsed;
+        setCollapsed(next);
+        document.cookie = sidebarCookie(next);
+    };
     const pathname = usePathname();
     const w = collapsed ? COLLAPSED_W : EXPANDED_W;
 
@@ -123,24 +134,35 @@ export default function NavSidebar() {
             {/* spacer */}
             <div className="flex-1" />
 
-            {/* logout + collapse */}
-            <div className="px-2 pb-3 shrink-0 flex flex-col gap-1">
+            {/* footer: settings, import, sync, log out, collapse — one row, stacked when collapsed */}
+            <div className={`px-2 pb-3 pt-2 shrink-0 flex gap-1 border-t border-zinc-200 ${collapsed ? "flex-col items-center" : "flex-row items-center justify-between"}`}>
+                <Link
+                    href={SETTINGS_HREF}
+                    title="Settings"
+                    aria-label="Settings"
+                    className={`${FOOTER_BTN} ${isActive(pathname, SETTINGS_HREF) ? "bg-brand/10 text-brand" : FOOTER_IDLE}`}
+                >
+                    <Settings {...FOOTER_ICON} />
+                </Link>
+                <ImportButton />
+                <SyncNavItem />
                 <button
                     onClick={() => logout()}
                     title="Log out"
-                    className="flex items-center justify-center w-full h-9 rounded-md text-zinc-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    aria-label="Log out"
+                    className={`${FOOTER_BTN} text-zinc-400 hover:text-red-600 hover:bg-red-50`}
                 >
-                    <LogOut size={15} strokeWidth={1.75} />
-                    {!collapsed && <span className="ml-2 text-sm">Log out</span>}
+                    <LogOut {...FOOTER_ICON} />
                 </button>
                 <button
-                    onClick={() => setCollapsed(c => !c)}
+                    onClick={toggleCollapsed}
                     title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-                    className="flex items-center justify-center w-full h-9 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+                    aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                    className={`${FOOTER_BTN} ${FOOTER_IDLE}`}
                 >
                     {collapsed
-                        ? <PanelLeftOpen size={15} strokeWidth={1.75} />
-                        : <PanelLeftClose size={15} strokeWidth={1.75} />
+                        ? <PanelLeftOpen {...FOOTER_ICON} />
+                        : <PanelLeftClose {...FOOTER_ICON} />
                     }
                 </button>
             </div>

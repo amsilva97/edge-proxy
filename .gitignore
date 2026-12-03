@@ -42,3 +42,5 @@ next-env.d.ts
 
 # custom
 data/
+# edge-proxy sync backups
+data-backups/
