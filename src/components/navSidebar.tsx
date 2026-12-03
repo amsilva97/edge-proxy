@@ -45,14 +45,22 @@ const nav: (NavLink | NavGroup | NavDivider | NavSync)[] = [
     // { label: "Nginx", href: "/nginx", icon: Server },
     { label: "Import", href: "/import", icon: Download },
     { sync: true },
-    { label: "App Config", href: "/app-config", icon: Settings },
 ];
+
+const APP_CONFIG_HREF = "/app-config";
+
+const FOOTER_BTN = "flex items-center justify-center h-9 w-9 rounded-md transition-colors cursor-pointer";
+const FOOTER_IDLE = "text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100";
 
 const EXPANDED_W = 200;
 const COLLAPSED_W = 52;
 
+function isActive(pathname: string, href: string): boolean {
+    return pathname === href || pathname.startsWith(href + "/");
+}
+
 function NavItem({ href, label, icon: Icon, collapsed, pathname }: NavLink & { collapsed: boolean; pathname: string }) {
-    const active = pathname === href || pathname.startsWith(href + "/");
+    const active = isActive(pathname, href);
     return (
         <li>
             <Link
@@ -132,20 +140,29 @@ export default function NavSidebar() {
             {/* spacer */}
             <div className="flex-1" />
 
-            {/* logout + collapse */}
-            <div className="px-2 pb-3 shrink-0 flex flex-col gap-1">
+            {/* footer: app config, log out, collapse — one row, stacked when collapsed */}
+            <div className={`px-2 pb-3 pt-2 shrink-0 flex gap-1 border-t border-zinc-200 ${collapsed ? "flex-col items-center" : "flex-row items-center justify-between"}`}>
+                <Link
+                    href={APP_CONFIG_HREF}
+                    title="App Config"
+                    aria-label="App Config"
+                    className={`${FOOTER_BTN} ${isActive(pathname, APP_CONFIG_HREF) ? "bg-brand/10 text-brand" : FOOTER_IDLE}`}
+                >
+                    <Settings size={15} strokeWidth={1.75} />
+                </Link>
                 <button
                     onClick={() => logout()}
                     title="Log out"
-                    className="flex items-center justify-center w-full h-9 rounded-md text-zinc-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    aria-label="Log out"
+                    className={`${FOOTER_BTN} text-zinc-400 hover:text-red-600 hover:bg-red-50`}
                 >
                     <LogOut size={15} strokeWidth={1.75} />
-                    {!collapsed && <span className="ml-2 text-sm">Log out</span>}
                 </button>
                 <button
                     onClick={() => setCollapsed(c => !c)}
                     title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-                    className="flex items-center justify-center w-full h-9 rounded-md text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+                    aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                    className={`${FOOTER_BTN} ${FOOTER_IDLE}`}
                 >
                     {collapsed
                         ? <PanelLeftOpen size={15} strokeWidth={1.75} />
