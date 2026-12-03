@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { FileCode, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
 import { logout } from "@/libs/auth.actions";
 import SyncNavItem from "@/components/syncNavItem";
+import { sidebarCookie } from "@/libs/sidebar";
 
 interface NavLink {
     label: string;
@@ -82,8 +83,13 @@ function NavItem({ href, label, icon: Icon, collapsed, pathname }: NavLink & { c
     );
 }
 
-export default function NavSidebar() {
-    const [collapsed, setCollapsed] = useState(false);
+export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boolean }) {
+    const [collapsed, setCollapsed] = useState(initialCollapsed);
+    const toggleCollapsed = () => {
+        const next = !collapsed;
+        setCollapsed(next);
+        document.cookie = sidebarCookie(next);
+    };
     const pathname = usePathname();
     const w = collapsed ? COLLAPSED_W : EXPANDED_W;
 
@@ -159,7 +165,7 @@ export default function NavSidebar() {
                     <LogOut size={15} strokeWidth={1.75} />
                 </button>
                 <button
-                    onClick={() => setCollapsed(c => !c)}
+                    onClick={toggleCollapsed}
                     title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
                     aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
                     className={`${FOOTER_BTN} ${FOOTER_IDLE}`}
