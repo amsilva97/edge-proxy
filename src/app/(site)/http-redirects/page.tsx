@@ -16,6 +16,7 @@ import HttpsRedirectField from '@/components/httpsRedirectField';
 import AdvancedToggle from '@/components/advancedToggle';
 import AdvancedSettings from '@/components/advancedSettings';
 import { REDIRECT_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
 
 import { findDefaultConflict, quickListenPairs, conflictMessage, loadDefaultPairs } from '../_shared/defaultServer';
 
@@ -261,6 +262,7 @@ export default function HttpRedirectsPage() {
 
     function openCreate() { setEditingRedirect(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingRedirect(label); setFormOpen(true); }
+    useEditFromQuery(redirects !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">

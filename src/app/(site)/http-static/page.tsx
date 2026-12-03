@@ -8,6 +8,7 @@ import {
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
 import { applyQuickOptions, readQuickOptions, staticFlags, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
 import AdvancedToggle from '@/components/advancedToggle';
 import AdvancedSettings from '@/components/advancedSettings';
 import { STATIC_FIELDS, hasAdvanced, hasAdvancedErrors } from '../_shared/advancedFields';
@@ -236,6 +237,7 @@ export default function HttpStaticPage() {
 
     function openCreate() { setEditingStatic(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingStatic(label); setFormOpen(true); }
+    useEditFromQuery(statics !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">

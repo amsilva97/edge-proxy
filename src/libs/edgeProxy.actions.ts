@@ -183,57 +183,41 @@ export async function TryGetHttpHostMetaAsync(httpHostName: string): Promise<Htt
     }
 }
 
-export async function FindOrphanHttpHost(): Promise<string[]> {
-    try {
-        const nginxFiles = await fs.readdir(NginxPaths.HttpHosts);
-        const dataFiles = new Set(
-            (await fs.readdir(DataPaths.HttpHosts).catch(() => [] as string[]))
-                .filter((f: string) => f.endsWith('.json'))
-                .map((f: string) => f.slice(0, -5))
-        );
-        // compare by base name so files like "myhost.conf" match data entry "myhost"
-        return nginxFiles.filter(f => !dataFiles.has(path.parse(f).name));
-    } catch (err: any) {
-        if (err?.code === 'ENOENT') return [];
-        throw err;
-    }
+async function pathExists(file: string): Promise<boolean> {
+    return fs.lstat(file).then(() => true, () => false);
 }
 
-export async function ImportOrphanHttpHost(httpHostFileName: string): Promise<HttpHostMeta> {
-    // strip extension (.conf etc.) to get the canonical host name used for data storage
-    const httpHostName = path.parse(httpHostFileName).name;
-    assertSafeName(httpHostFileName);
+/** Whether nginx or the app already has a host with this name (enabled, disabled or data only). */
+async function httpHostNameTaken(httpHostName: string): Promise<boolean> {
+    const candidates = [
+        path.join(NginxPaths.HttpHosts, httpHostName),
+        path.join(NginxPaths.HttpHostsAvailable, httpHostName),
+        path.join(NginxPaths.HttpHostsAvailable, httpHostName + DISABLED_SITE_SUFFIX),
+        path.join(DataPaths.HttpHosts, `${httpHostName}.json`),
+    ];
+    const found = await Promise.all(candidates.map(pathExists));
+    return found.some(Boolean);
+}
+
+/**
+ * Imports a pasted nginx config as a new, disabled host: the config is written as-is to
+ * sites-available (no sites-enabled link, so live nginx is unchanged), then the same Sync the
+ * Sync button runs rebuilds the app's data from nginx and detects the host's quick type.
+ * Returns the new host's meta so the caller can open it on its page.
+ */
+export async function ImportHttpHostAsync(httpHostName: string, rawNginxConfig: string): Promise<HttpHostMeta> {
+    if (!(await checkSession())) throw new Error('Not signed in');
     assertSafeName(httpHostName);
+    if (!rawNginxConfig.trim()) throw new Error('Paste an nginx config to import');
+    if (await httpHostNameTaken(httpHostName)) throw new Error(`${httpHostName} already exists`);
 
-    const dataPath = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
-    const isOrphaned = await fs.access(dataPath).then(() => false).catch(() => true);
-    if (!isOrphaned) throw new Error(`${httpHostName} already exists`);
-
-    const nginxFilePath = path.join(NginxPaths.HttpHosts, httpHostFileName);
-    const nginxConfig = await fs.readFile(nginxFilePath, 'utf8');
     const { certExts } = await GetBuildOptionsAsync();
-    const httpHost: HttpHost = ParseNginxConfig(nginxConfig, AppEnv.nginxBasePath, { knownSsls: certExts });
+    ParseNginxConfig(rawNginxConfig, AppEnv.nginxBasePath, { knownSsls: certExts }); // throws on a config it cannot read
 
-    // Remove the original file when it has an extension — EnableHttpHostAsync will
-    // write the canonical extensionless version, so this prevents leftover .conf files
-    if (httpHostFileName !== httpHostName) {
-        await fs.rm(nginxFilePath, { force: true });
-    }
-
-    await SaveHttpHostAsync(httpHostName, httpHost);
-    return await EnableHttpHostAsync(httpHostName);
-}
-
-export async function ImportRawHttpHostAsync(httpHostName: string, rawNginxConfig: string): Promise<HttpHostMeta> {
-    assertSafeName(httpHostName);
-    const dataPath = path.join(DataPaths.HttpHosts, `${httpHostName}.json`);
-    const isManaged = await fs.access(dataPath).then(() => true).catch(() => false);
-    if (isManaged) throw new Error(`${httpHostName} already exists`);
-
-    const nginxFilePath = path.join(NginxPaths.HttpHosts, httpHostName);
-    await fs.mkdir(path.dirname(nginxFilePath), { recursive: true });
-    await fs.writeFile(nginxFilePath, rawNginxConfig, 'utf8');
-    return ImportOrphanHttpHost(httpHostName);
+    await fs.mkdir(NginxPaths.HttpHostsAvailable, { recursive: true });
+    await fs.writeFile(path.join(NginxPaths.HttpHostsAvailable, httpHostName), rawNginxConfig, { flag: 'wx' });
+    await SyncDataFromNginxAsync({ nginxRoot: AppEnv.nginxBasePath, dataRoot: DATA_ROOT, backupRoot: DATA_BACKUP_ROOT });
+    return await GetHttpHostMetaAsync(httpHostName);
 }
 
 async function SaveHttpHostMetaAsync(httpHostName: string, httpHostMeta: Partial<HttpHostMeta>): Promise<HttpHostMeta> {

@@ -46,16 +46,9 @@ export namespace EdgeProxy {
         return await EdgeProxyActions.GetHttpHostMetaAsync(httpHostName);
     }
 
-    export async function FindOrphanHttpHost(): Promise<string[]> {
-        return await EdgeProxyActions.FindOrphanHttpHost();
-    }
-
-    export async function ImportOrphanHttpHost(httpHostName: string): Promise<HttpHostMeta> {
-        return await EdgeProxyActions.ImportOrphanHttpHost(httpHostName);
-    }
-
-    export async function ImportRawHttpHost(httpHostName: string, rawNginxConfig: string): Promise<HttpHostMeta> {
-        return await EdgeProxyActions.ImportRawHttpHostAsync(httpHostName, rawNginxConfig);
+    /** Imports a pasted nginx config as a new disabled host, typed the way Sync types it */
+    export async function ImportHttpHostAsync(httpHostName: string, rawNginxConfig: string): Promise<HttpHostMeta> {
+        return await EdgeProxyActions.ImportHttpHostAsync(httpHostName, rawNginxConfig);
     }
     //#endregion
 

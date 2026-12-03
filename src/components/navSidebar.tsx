@@ -3,9 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileCode, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Server, Layers, CornerDownRight, FolderOpen, Download, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
+import { FileCode, Settings, ShieldCheck, Scissors, ArrowRightLeft, Users, Layers, CornerDownRight, FolderOpen, PanelLeftClose, PanelLeftOpen, LogOut, type LucideIcon } from "lucide-react";
 import { logout } from "@/libs/auth.actions";
 import SyncNavItem from "@/components/syncNavItem";
+import ImportButton from "@/components/importButton";
+import { FOOTER_BTN, FOOTER_ICON, FOOTER_IDLE } from "@/components/sidebarFooter";
 import { sidebarCookie } from "@/libs/sidebar";
 
 interface NavLink {
@@ -23,11 +25,7 @@ interface NavDivider {
     divider: true;
 }
 
-interface NavSync {
-    sync: true;
-}
-
-const nav: (NavLink | NavGroup | NavDivider | NavSync)[] = [
+const nav: (NavLink | NavGroup | NavDivider)[] = [
     {
         group: 'Http',
         links: [
@@ -42,16 +40,9 @@ const nav: (NavLink | NavGroup | NavDivider | NavSync)[] = [
     { label: "Snippets", href: "/snippets", icon: Scissors },
     { label: "SSLs", href: "/ssls", icon: ShieldCheck },
     { label: "Roles", href: "/roles", icon: Users },
-    { divider: true },
-    // { label: "Nginx", href: "/nginx", icon: Server },
-    { label: "Import", href: "/import", icon: Download },
-    { sync: true },
 ];
 
 const APP_CONFIG_HREF = "/app-config";
-
-const FOOTER_BTN = "flex items-center justify-center h-9 w-9 rounded-md transition-colors cursor-pointer";
-const FOOTER_IDLE = "text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100";
 
 const EXPANDED_W = 200;
 const COLLAPSED_W = 52;
@@ -133,9 +124,6 @@ export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boo
                             </li>
                         );
                     }
-                    if ('sync' in item) {
-                        return <SyncNavItem key="sync" collapsed={collapsed} />;
-                    }
                     if ('divider' in item) {
                         return <li key={`divider-${i}`} className="mx-3 my-2 border-t border-zinc-200" />;
                     }
@@ -146,7 +134,7 @@ export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boo
             {/* spacer */}
             <div className="flex-1" />
 
-            {/* footer: app config, log out, collapse — one row, stacked when collapsed */}
+            {/* footer: app config, import, sync, log out, collapse — one row, stacked when collapsed */}
             <div className={`px-2 pb-3 pt-2 shrink-0 flex gap-1 border-t border-zinc-200 ${collapsed ? "flex-col items-center" : "flex-row items-center justify-between"}`}>
                 <Link
                     href={APP_CONFIG_HREF}
@@ -154,15 +142,17 @@ export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boo
                     aria-label="App Config"
                     className={`${FOOTER_BTN} ${isActive(pathname, APP_CONFIG_HREF) ? "bg-brand/10 text-brand" : FOOTER_IDLE}`}
                 >
-                    <Settings size={15} strokeWidth={1.75} />
+                    <Settings {...FOOTER_ICON} />
                 </Link>
+                <ImportButton />
+                <SyncNavItem />
                 <button
                     onClick={() => logout()}
                     title="Log out"
                     aria-label="Log out"
                     className={`${FOOTER_BTN} text-zinc-400 hover:text-red-600 hover:bg-red-50`}
                 >
-                    <LogOut size={15} strokeWidth={1.75} />
+                    <LogOut {...FOOTER_ICON} />
                 </button>
                 <button
                     onClick={toggleCollapsed}
@@ -171,8 +161,8 @@ export default function NavSidebar({ initialCollapsed }: { initialCollapsed: boo
                     className={`${FOOTER_BTN} ${FOOTER_IDLE}`}
                 >
                     {collapsed
-                        ? <PanelLeftOpen size={15} strokeWidth={1.75} />
-                        : <PanelLeftClose size={15} strokeWidth={1.75} />
+                        ? <PanelLeftOpen {...FOOTER_ICON} />
+                        : <PanelLeftClose {...FOOTER_ICON} />
                     }
                 </button>
             </div>

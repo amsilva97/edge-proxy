@@ -6,6 +6,7 @@ import { EdgeProxy } from "@/libs/edgeProxy";
 import { SyncReport, SyncSection } from "@/types/types";
 import Dialog from "@/components/dialog";
 import Button from "@/components/ui/button";
+import { FOOTER_BTN, FOOTER_ICON, FOOTER_IDLE } from "@/components/sidebarFooter";
 
 type SyncState =
     | { step: 'closed' }
@@ -61,8 +62,8 @@ function SyncResult({ report }: { report: SyncReport }) {
     );
 }
 
-/** Sidebar entry that rebuilds the app's data from the nginx folder */
-export default function SyncNavItem({ collapsed }: { collapsed: boolean }) {
+/** Sidebar footer button that rebuilds the app's data from the nginx folder */
+export default function SyncNavItem() {
     const [state, setState] = useState<SyncState>({ step: 'closed' });
 
     async function runSync() {
@@ -84,16 +85,14 @@ export default function SyncNavItem({ collapsed }: { collapsed: boolean }) {
     const isRunning = state.step === 'running';
 
     return (
-        <li>
+        <>
             <button
                 onClick={() => setState({ step: 'confirm' })}
-                title={collapsed ? 'Sync' : undefined}
-                className="flex items-center h-9 px-3 w-full text-sm transition-colors cursor-pointer text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 border-l-2 border-transparent"
+                title="Sync"
+                aria-label="Sync"
+                className={`${FOOTER_BTN} ${FOOTER_IDLE}`}
             >
-                <div className="flex items-center justify-center w-5 shrink-0">
-                    <RefreshCw size={15} strokeWidth={1.75} className={isRunning ? 'animate-spin' : ''} />
-                </div>
-                {!collapsed && <span className="ml-2 whitespace-nowrap overflow-hidden">Sync</span>}
+                <RefreshCw {...FOOTER_ICON} className={isRunning ? 'animate-spin' : ''} />
             </button>
 
             <Dialog open={state.step !== 'closed'} title="Sync from nginx" onCancel={isRunning ? undefined : close}>
@@ -126,6 +125,6 @@ export default function SyncNavItem({ collapsed }: { collapsed: boolean }) {
                     </div>
                 )}
             </Dialog>
-        </li>
+        </>
     );
 }
