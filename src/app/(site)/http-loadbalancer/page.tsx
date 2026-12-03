@@ -8,6 +8,7 @@ import {
     listSslCerts, listRoles, listSnippets,
 } from './scripts';
 import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 
 import AdvancedToggle from '@/components/advancedToggle';
@@ -252,6 +253,7 @@ export default function HttpLoadbalancerPage() {
 
     function openCreate() { setEditingLb(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingLb(label); setFormOpen(true); }
+    useEditFromQuery(lbs !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">

@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { HttpProxyType } from '@/types/types';
 
-vi.mock('./nginx.actions', () => ({ ReloadNginxAsync: vi.fn(async () => undefined) }));
+vi.mock('./nginxApply', () => ({ applyNginxChangesAsync: vi.fn(async () => ({ pending: false, lastCheck: null })) }));
 vi.mock('./auth.actions', () => ({ checkSession: vi.fn(async () => true) }));
 
 // The actions read the nginx root when they load and use the data folder relative to the working

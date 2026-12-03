@@ -48,7 +48,8 @@ export type SyncReport = {
     snippets: SyncSection;
     roles: SyncSection;
     warnings: string[];
-    backupPath: string | null;
+    /** The sync_backup made before Sync changed anything (Settings → Backups) */
+    backupName: string | null;
 }
 
 export type Snippet = EdgeBlockData[];

@@ -1,5 +1,6 @@
 'use server'
 import fs from 'fs/promises';
+import { checkSession } from './auth.actions';
 
 const ENV_LOCAL = '.env.local';
 const ENV_DEFAULT = '.env';
@@ -19,6 +20,7 @@ export async function LoadEnvAsync(): Promise<Record<string, string>> {
 }
 
 export async function SaveEnvAsync(dict: Record<string, string>): Promise<void> {
+    if (!(await checkSession())) throw new Error('Not signed in');
     const lines = Object.entries(dict).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
     await fs.writeFile(ENV_LOCAL, lines);
 }

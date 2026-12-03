@@ -7,6 +7,7 @@ import {
     deleteHttpProxy, enableHttpProxy, disableHttpProxy, listSslCerts, listRoles, listSnippets,
 } from './scripts';
 import { applyQuickOptions, readQuickOptions, DEFAULT_QUICK_FLAGS, QuickOptionFlags } from '../_shared/quickOptions';
+import { useEditFromQuery } from '../_shared/useEditFromQuery';
 import HttpsRedirectField from '@/components/httpsRedirectField';
 
 import AdvancedToggle from '@/components/advancedToggle';
@@ -231,6 +232,7 @@ export default function HttpProxiesPage() {
 
     function openCreate() { setEditingProxy(null); setFormOpen(true); }
     function openEdit(label: string) { setEditingProxy(label); setFormOpen(true); }
+    useEditFromQuery(proxies !== null, openEdit);
 
     return (
         <div className="flex flex-col h-full bg-zinc-50 text-zinc-900">

@@ -1,5 +1,6 @@
 'use server'
 import { exec } from 'child_process';
+import { applyNginxChangesAsync } from './nginxApply';
 
 export type NginxStatus = { active: boolean; enabled: boolean }
 export type NginxProcess = { pid: number; user: string; cpu: string; mem: string; stat: string; command: string }
@@ -51,6 +52,8 @@ export async function StopNginxAsync(): Promise<void> {
     await run('systemctl disable nginx && systemctl stop nginx');
 }
 
+/** Tests the config and reloads nginx when it passes; the result also clears or updates the banner. */
 export async function ReloadNginxAsync(): Promise<void> {
-    await run('nginx -s reload');
+    const { lastCheck } = await applyNginxChangesAsync({ force: true });
+    if (!lastCheck?.ok) throw new Error(lastCheck?.output || 'nginx reload failed');
 }
