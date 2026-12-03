@@ -7,7 +7,7 @@ import { buildRedirectHost, readRedirectTree } from './quickRedirect';
 // Works out which quick form would produce a host's config. Each type reads its options back from
 // the tree, rebuilds the host from those options, and matches when the rebuilt config does the
 // same thing as the real one. Line order inside a block is ignored except where nginx cares
-// (allow/deny, rewrite-module lines, regex locations). Anything else stays Advanced.
+// (allow/deny, rewrite-module lines, includes, regex locations). Anything else stays Advanced.
 
 export interface DetectedHost {
     type: HttpProxyType;
@@ -17,7 +17,8 @@ export interface DetectedHost {
 type Node = ConfigNode;
 
 /** Lines whose order changes what nginx does. */
-const ORDERED_DIRECTIVES = new Set(['allow', 'deny', 'rewrite', 'return', 'if', 'set', 'break']);
+/** `include` is ordered too: snippets run in the order they are listed. */
+const ORDERED_DIRECTIVES = new Set(['allow', 'deny', 'rewrite', 'return', 'if', 'set', 'break', 'include']);
 const REGEX_LOCATION = /^~\*?$/;
 
 function children(node: Node): Node[] | null {

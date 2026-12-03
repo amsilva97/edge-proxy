@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import CollapsibleGroup from '@/components/ui/collapsibleGroup';
 import DefaultServerField from '@/components/defaultServerField';
 import TlsField from '@/components/tlsField';
@@ -29,10 +29,12 @@ interface AdvancedSettingsProps {
     snippetOptions?: string[];
 }
 
-/** The Advanced section of the quick forms: the supported settings, grouped under collapsible headings. */
+/** The Advanced section of the quick forms: the supported settings, grouped under headings that all start
+ * collapsed. Only one group is open at a time, to keep the dialog short. */
 export default function AdvancedSettings({ fields, values, onChange, hasSsl, snippetOptions = [] }: AdvancedSettingsProps) {
     const shown = visibleFields(fields, hasSsl);
     const v = { ...DEFAULT_QUICK_FLAGS, ...values };
+    const [openGroup, setOpenGroup] = useState<string | null>(null);
 
     function render(field: AdvancedField): ReactNode {
         const set = <K extends AdvancedField>(key: K) => (value: AdvancedValues[K]) => onChange({ [key]: value } as Partial<AdvancedValues>);
@@ -62,7 +64,8 @@ export default function AdvancedSettings({ fields, values, onChange, hasSsl, sni
                 if (groupFields.length === 0) return null;
                 const count = countSet(groupFields, values);
                 return (
-                    <CollapsibleGroup key={group.id} label={group.label} count={count} defaultOpen={count > 0}>
+                    <CollapsibleGroup key={group.id} label={group.label} count={count}
+                        open={openGroup === group.id} onToggle={() => setOpenGroup(g => g === group.id ? null : group.id)}>
                         {groupFields.map(f => <div key={f}>{render(f)}</div>)}
                     </CollapsibleGroup>
                 );

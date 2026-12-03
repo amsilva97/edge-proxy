@@ -3,7 +3,7 @@ import { HttpHost, HttpProxyType } from '@/types/types';
 import { BuildNginxConfig, ParseNginxConfig } from './nginxConfig';
 import { buildLoadbalancerBase, buildProxyBase, buildStaticBase } from './quickBuilders';
 import { detectQuickHost, isSameConfig } from './quickDetect';
-import { DEFAULT_QUICK_FLAGS, applyQuickTransform, staticFlags, type QuickOptions } from './quickOptions';
+import { DEFAULT_QUICK_FLAGS, applyQuickTransform, readQuickFlags, staticFlags, type QuickOptions } from './quickOptions';
 import { DEFAULT_REDIRECT_FLAGS, buildRedirectHost } from './quickRedirect';
 
 const NGINX_ROOT = '/etc/nginx';
@@ -68,6 +68,14 @@ describe('detectQuickHost', () => {
         });
     });
 
+    test('snippets in any order are detected, in that order', () => {
+        const host = applyQuickTransform(buildProxyBase('app.example.com', 'app.lxc:3000', null, null), options({ snippets: ['second', 'first'] }));
+        const read = parse(BuildNginxConfig(host, { nginxRoot: NGINX_ROOT }));
+
+        expect(detectQuickHost(read)?.type).toBe(HttpProxyType.Proxy);
+        expect(readQuickFlags(read).snippets).toEqual(['second', 'first']);
+    });
+
     test('line order inside a block does not matter', () => {
         const host = parse(`server {
             location / {
@@ -116,6 +124,10 @@ describe('isSameConfig', () => {
         const a = parse('server { allow 10.0.0.0/8; deny all; }');
         const b = parse('server { deny all; allow 10.0.0.0/8; }');
         expect(isSameConfig(a, b)).toBe(false);
+    });
+
+    test('include order matters (snippets run in the order listed)', () => {
+        expect(isSameConfig(parse('server { include a; include b; }'), parse('server { include b; include a; }'))).toBe(false);
     });
 
     test('regex location order matters, prefix location order does not', () => {
